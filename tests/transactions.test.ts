@@ -191,14 +191,14 @@ describe('items', () => {
     });
     expect((await getTransaction(owner, id))?.items[0].lineTotalSen).toBe(333);
     await updateTransaction(owner, id, { ...input, items: [] });
-    expect(db.select().from(transactionItems).where(eq(transactionItems.transactionId, id)).all()).toHaveLength(0);
+    expect(await db.select().from(transactionItems).where(eq(transactionItems.transactionId, id))).toHaveLength(0);
   });
 });
 
 describe('who made it', () => {
   it('shows the creator name, even after they are removed', async () => {
     const { id } = await createTransaction(member, input);
-    db.update(user).set({ removedAt: new Date() }).where(eq(user.id, member.id)).run();
+    await db.update(user).set({ removedAt: new Date() }).where(eq(user.id, member.id));
     const got = await getTransaction(owner, id);
     expect(got?.createdByName).toBe('Siti');
     expect(got?.createdById).toBe(member.id);
@@ -228,8 +228,8 @@ describe('filters', () => {
 
 describe('receipts', () => {
   it('links a receipt the person uploaded, and not one from another person', async () => {
-    const mine = db.insert(receiptUploads).values({ path: 'a.jpg', uploadedBy: member.id }).returning({ id: receiptUploads.id }).get();
-    const theirs = db.insert(receiptUploads).values({ path: 'b.jpg', uploadedBy: owner.id }).returning({ id: receiptUploads.id }).get();
+    const mine = (await db.insert(receiptUploads).values({ path: 'a.jpg', uploadedBy: member.id }).returning({ id: receiptUploads.id }))[0];
+    const theirs = (await db.insert(receiptUploads).values({ path: 'b.jpg', uploadedBy: owner.id }).returning({ id: receiptUploads.id }))[0];
     const a = await createTransaction(member, { ...input, receiptUploadId: mine.id });
     const b = await createTransaction(member, { ...input, receiptUploadId: theirs.id });
     expect((await getTransaction(member, a.id))?.hasReceipt).toBe(true);

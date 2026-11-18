@@ -58,7 +58,7 @@ describe('budget alerts', () => {
     expect(await listNotifications(guest)).toEqual([]);
     expect(await unreadCount(guest)).toBe(0);
     await markAllRead(guest);
-    expect(db.select().from(notificationReads).where(eq(notificationReads.userId, guest.id)).all()).toEqual([]);
+    expect(await db.select().from(notificationReads).where(eq(notificationReads.userId, guest.id))).toEqual([]);
     expect(await unreadCount(owner)).toBe(2);
   });
 
@@ -124,7 +124,7 @@ describe('budget alerts', () => {
     await createTransaction(owner, tx(50000, zero));
     await evaluateBudgetAlerts(old, '2026-11');
     await evaluateBudgetAlerts(null, '2026-11');
-    expect(db.select().from(notifications).all()).toHaveLength(0);
+    expect(await db.select().from(notifications)).toHaveLength(0);
   });
 
   it('shows the budget name as it is now', async () => {

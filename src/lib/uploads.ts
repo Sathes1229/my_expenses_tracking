@@ -60,7 +60,7 @@ export async function saveReceiptImage(viewer: Viewer, file: { bytes: Buffer; mi
   await mkdir(join(env.UPLOADS_DIR, 'receipts'), { recursive: true });
   await writeFile(onDisk, jpeg, { flag: 'wx' });
   try {
-    db.insert(receiptUploads).values({ id: uploadId, path, uploadedBy: viewer.id }).run();
+    await db.insert(receiptUploads).values({ id: uploadId, path, uploadedBy: viewer.id });
   } catch (error) {
     await unlink(onDisk).catch(() => {});
     throw error;
@@ -74,11 +74,10 @@ export async function saveReceiptImage(viewer: Viewer, file: { bytes: Buffer; mi
  */
 export async function readReceiptImage(viewer: Viewer, uploadId: string): Promise<Buffer | null> {
   if (!UUID.test(uploadId)) return null;
-  const row = db
+  const [row] = await db
     .select({ path: receiptUploads.path, uploadedBy: receiptUploads.uploadedBy, transactionId: receiptUploads.transactionId })
     .from(receiptUploads)
-    .where(eq(receiptUploads.id, uploadId))
-    .get();
+    .where(eq(receiptUploads.id, uploadId));
   if (!row) return null;
   const allowed =
     row.transactionId === null ? row.uploadedBy === viewer.id : (await getTransaction(viewer, row.transactionId)) !== null;

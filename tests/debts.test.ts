@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '@/db/client';
-import { debts, transactions } from '@/db/schema';
+import { debtPayments, debts, transactions } from '@/db/schema';
 import { createAccount } from '@/lib/auth/accounts';
 import type { Viewer } from '@/lib/auth/viewer';
 import { createBudget, spentFor } from '@/lib/budgets';
@@ -167,7 +167,7 @@ describe('createDebt and updateDebt', () => {
     await addPayment(owner, id, { amountSen: 100, paidOn: '2026-11-05' });
     await deleteDebt(owner, id);
     expect(await listDebts(owner)).toEqual([]);
-    expect(db.$client.prepare('select count(*) as n from debt_payments').get()).toEqual({ n: 0 });
+    expect(await db.select().from(debtPayments)).toEqual([]);
   });
 });
 
@@ -233,7 +233,7 @@ describe('who may use debts', () => {
       await expect(addPayment(viewer, id, { amountSen: 1, paidOn: '2026-11-02' })).rejects.toThrow(ForbiddenError);
       await expect(deletePayment(viewer, paymentId)).rejects.toThrow(ForbiddenError);
     }
-    expect(db.select().from(debts).all()).toHaveLength(1);
+    expect(await db.select().from(debts)).toHaveLength(1);
     expect((await listDebts(owner))[0].debts[0].repaidSen).toBe(100);
   });
 });
@@ -241,9 +241,8 @@ describe('who may use debts', () => {
 describe('debts are not spending', () => {
   it('creating, paying and deleting debts never changes a budget spent amount', async () => {
     const { id: budgetId } = await createBudget(owner, { name: 'Groceries', allocationSen: 80000 });
-    db.insert(transactions)
-      .values({ merchant: 'Shop', occurredAt: Date.now(), totalSen: 4500, paymentMethod: 'cash', createdBy: member.id, budgetId })
-      .run();
+    await db.insert(transactions)
+      .values({ merchant: 'Shop', occurredAt: Date.now(), totalSen: 4500, paymentMethod: 'cash', createdBy: member.id, budgetId });
     const month = monthKey(new Date());
     const spent = async () => [await spentFor(budgetId, month), await spentFor(null, month)];
     const before = await spent();
@@ -255,6 +254,6 @@ describe('debts are not spending', () => {
     expect(await spent()).toEqual(before);
     await deleteDebt(owner, id);
     expect(await spent()).toEqual(before);
-    expect(db.select().from(transactions).all()).toHaveLength(1);
+    expect(await db.select().from(transactions)).toHaveLength(1);
   });
 });

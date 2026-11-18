@@ -268,11 +268,11 @@ describe('POST /api/receipts', () => {
 
   it('refuses someone who must first replace a temporary password (403), and stores nothing', async () => {
     const headers = await sessionHeaders('siti', 'password1');
-    db.update(user).set({ mustChangePassword: true }).where(eq(user.id, member.id)).run();
+    await db.update(user).set({ mustChangePassword: true }).where(eq(user.id, member.id));
     const res = await POST(await upload(headers, pngWithAlpha, 'image/png'));
     expect(res.status).toBe(403);
     expect((await res.json()).error).toBe('Choose a new password first, then scan the receipt.');
-    expect(db.select().from(receiptUploads).all()).toHaveLength(0);
+    expect(await db.select().from(receiptUploads)).toHaveLength(0);
   });
 
   it('stores the photo and returns no draft while no receipt model is set', async () => {
@@ -305,7 +305,7 @@ describe('GET /api/receipts/[id]', () => {
     const { uploadId } = await saveReceiptImage(member, { bytes: pngWithAlpha, mime: 'image/png' });
     const headers = await sessionHeaders('siti', 'password1');
     expect((await image(headers, uploadId)).status).toBe(200);
-    db.update(user).set({ mustChangePassword: true }).where(eq(user.id, member.id)).run();
+    await db.update(user).set({ mustChangePassword: true }).where(eq(user.id, member.id));
     expect((await image(headers, uploadId)).status).toBe(404);
   });
 });

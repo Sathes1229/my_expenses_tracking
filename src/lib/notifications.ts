@@ -1,5 +1,6 @@
 import { and, desc, eq, gte, isNull, notInArray, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { transaction } from '@/db/transaction';
 import { budgets, notificationReads, notifications } from '@/db/schema';
 import { fmt } from '@/i18n/format';
 import type { Locale } from '@/i18n/locale';
@@ -19,25 +20,27 @@ export type NotificationItem = { id: string; text: string; createdAt: Date; read
  */
 export async function evaluateBudgetAlerts(budgetId: string | null, month: string): Promise<void> {
   if (budgetId === null) return;
-  const budget = db
+  const [budget] = await db
     .select({ thresholdPct: budgets.thresholdPct, archivedAt: budgets.archivedAt })
     .from(budgets)
-    .where(eq(budgets.id, budgetId))
-    .get();
+    .where(eq(budgets.id, budgetId));
   if (!budget || budget.archivedAt !== null) return;
   const allocationSen = await allocationFor(budgetId, month);
   if (allocationSen === 0) return;
   const state = budgetState(await spentFor(budgetId, month), allocationSen, budget.thresholdPct);
   const reached: ('threshold' | 'over')[] = state === 'over' ? ['threshold', 'over'] : state === 'tight' ? ['threshold'] : [];
   const thisBudgetMonth = and(eq(notifications.budgetId, budgetId), eq(notifications.month, month));
-  db.delete(notifications)
-    .where(reached.length > 0 ? and(thisBudgetMonth, notInArray(notifications.level, reached)) : thisBudgetMonth)
-    .run();
-  if (reached.length === 0) return;
-  db.insert(notifications)
-    .values(reached.map((level) => ({ budgetId, month, level })))
-    .onConflictDoNothing()
-    .run();
+  // Removed and added together, so a reader never sees the month with the old level gone and the new one missing.
+  await transaction(async (tx) => {
+    await tx
+      .delete(notifications)
+      .where(reached.length > 0 ? and(thisBudgetMonth, notInArray(notifications.level, reached)) : thisBudgetMonth);
+    if (reached.length === 0) return;
+    await tx
+      .insert(notifications)
+      .values(reached.map((level) => ({ budgetId, month, level })))
+      .onConflictDoNothing();
+  });
 }
 
 const since = () => Date.now() - WINDOW_MS;
@@ -53,7 +56,7 @@ function textFor(level: string, name: string, month: string, locale: Locale): st
  */
 export async function listNotifications(viewer: Viewer, locale: Locale = 'en'): Promise<NotificationItem[]> {
   if (viewer.role === 'guest') return [];
-  return db
+  const rows = await db
     .select({
       id: notifications.id,
       level: notifications.level,
@@ -69,9 +72,8 @@ export async function listNotifications(viewer: Viewer, locale: Locale = 'en'): 
       and(eq(notificationReads.notificationId, notifications.id), eq(notificationReads.userId, viewer.id)),
     )
     .where(gte(notifications.createdAt, since()))
-    .orderBy(desc(notifications.createdAt), desc(notifications.id))
-    .all()
-    .map((r) => ({
+    .orderBy(desc(notifications.createdAt), desc(notifications.id));
+  return rows.map((r) => ({
       id: r.id,
       text: textFor(r.level, r.name, r.month, locale),
       createdAt: new Date(r.createdAt),
@@ -81,32 +83,30 @@ export async function listNotifications(viewer: Viewer, locale: Locale = 'en'): 
 
 export async function unreadCount(viewer: Viewer): Promise<number> {
   if (viewer.role === 'guest') return 0;
-  const row = db
+  const [row] = await db
     .select({ n: sql<number>`count(*)` })
     .from(notifications)
     .leftJoin(
       notificationReads,
       and(eq(notificationReads.notificationId, notifications.id), eq(notificationReads.userId, viewer.id)),
     )
-    .where(and(gte(notifications.createdAt, since()), isNull(notificationReads.readAt)))
-    .get();
+    .where(and(gte(notifications.createdAt, since()), isNull(notificationReads.readAt)));
   return row?.n ?? 0;
 }
 
 export async function markAllRead(viewer: Viewer): Promise<void> {
   if (viewer.role === 'guest') return;
-  const unread = db
+  const unread = await db
     .select({ id: notifications.id })
     .from(notifications)
     .leftJoin(
       notificationReads,
       and(eq(notificationReads.notificationId, notifications.id), eq(notificationReads.userId, viewer.id)),
     )
-    .where(isNull(notificationReads.readAt))
-    .all();
+    .where(isNull(notificationReads.readAt));
   if (unread.length === 0) return;
-  db.insert(notificationReads)
+  await db
+    .insert(notificationReads)
     .values(unread.map((n) => ({ notificationId: n.id, userId: viewer.id, readAt: Date.now() })))
-    .onConflictDoNothing()
-    .run();
+    .onConflictDoNothing();
 }

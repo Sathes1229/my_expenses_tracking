@@ -1,5 +1,6 @@
 import { asc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { transaction, type Tx } from '@/db/transaction';
 import { debtPayments, debts } from '@/db/schema';
 import { assertOwner, type Viewer } from '@/lib/auth/viewer';
 import { ValidationError } from '@/lib/errors';
@@ -32,7 +33,6 @@ export type DebtGroup = { personName: string; outstandingSen: number; debts: Deb
 const NAME_MAX = 60;
 const NOTE_MAX = 500;
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export function debtStatus(amountSen: number, repaidSen: number): DebtStatus {
   if (repaidSen <= 0) return 'unpaid';
@@ -87,17 +87,16 @@ function checkDebtFields(input: DebtInput) {
   return { personName, amountSen, lentOn, dueOn, note: checkNote(input.note) };
 }
 
-function repaidFor(tx: Tx, debtId: string): number {
-  const row = tx
+async function repaidFor(tx: Tx, debtId: string): Promise<number> {
+  const [row] = await tx
     .select({ total: sql<number>`coalesce(sum(${debtPayments.amountSen}), 0)` })
     .from(debtPayments)
-    .where(eq(debtPayments.debtId, debtId))
-    .get();
+    .where(eq(debtPayments.debtId, debtId));
   return row?.total ?? 0;
 }
 
-function existingDebt(tx: Tx, id: string) {
-  const row = tx.select().from(debts).where(eq(debts.id, id)).get();
+async function existingDebt(tx: Tx, id: string) {
+  const [row] = await tx.select().from(debts).where(eq(debts.id, id));
   if (!row) throw new ValidationError('debt', 'debtGone');
   return row;
 }
@@ -105,35 +104,35 @@ function existingDebt(tx: Tx, id: string) {
 export async function createDebt(owner: Viewer, input: DebtInput): Promise<{ id: string }> {
   assertOwner(owner);
   const values = checkDebtFields(input);
-  return db.transaction((tx) => tx.insert(debts).values(values).returning({ id: debts.id }).get());
+  const [row] = await db.insert(debts).values(values).returning({ id: debts.id });
+  return row;
 }
 
 export async function updateDebt(owner: Viewer, id: string, input: DebtInput): Promise<void> {
   assertOwner(owner);
-  db.transaction((tx) => {
-    existingDebt(tx, id);
+  await transaction(async (tx) => {
+    await existingDebt(tx, id);
     const values = checkDebtFields(input);
-    if (values.amountSen < repaidFor(tx, id)) {
+    if (values.amountSen < (await repaidFor(tx, id))) {
       throw new ValidationError('amount', 'lessThanRepaid');
     }
-    const earliest = tx
-      .select({ paidOn: sql<string | null>`min(${debtPayments.paidOn})` })
+    const [{ earliest }] = await tx
+      .select({ earliest: sql<string | null>`min(${debtPayments.paidOn})` })
       .from(debtPayments)
-      .where(eq(debtPayments.debtId, id))
-      .get()?.paidOn;
+      .where(eq(debtPayments.debtId, id));
     if (earliest && earliest < values.lentOn) {
       throw new ValidationError('lentOn', 'paymentDatedBefore');
     }
-    tx.update(debts).set(values).where(eq(debts.id, id)).run();
+    await tx.update(debts).set(values).where(eq(debts.id, id));
   });
 }
 
 /** Removes the debt and, through the foreign key, its payments. */
 export async function deleteDebt(owner: Viewer, id: string): Promise<void> {
   assertOwner(owner);
-  db.transaction((tx) => {
-    existingDebt(tx, id);
-    tx.delete(debts).where(eq(debts.id, id)).run();
+  await transaction(async (tx) => {
+    await existingDebt(tx, id);
+    await tx.delete(debts).where(eq(debts.id, id));
   });
 }
 
@@ -143,25 +142,25 @@ export async function addPayment(
   input: { amountSen: number; paidOn: string },
 ): Promise<void> {
   assertOwner(owner);
-  db.transaction((tx) => {
-    const debt = existingDebt(tx, debtId);
+  await transaction(async (tx) => {
+    const debt = await existingDebt(tx, debtId);
     const amountSen = checkAmount('amount', input.amountSen);
     const paidOn = checkNotAhead('paidOn', input.paidOn);
     if (paidOn < debt.lentOn) throw new ValidationError('paidOn', 'paymentBeforeLent');
-    const outstanding = debt.amountSen - repaidFor(tx, debtId);
+    const outstanding = debt.amountSen - (await repaidFor(tx, debtId));
     if (amountSen > outstanding) {
       throw new ValidationError('amount', 'moreThanOwed');
     }
-    tx.insert(debtPayments).values({ debtId, amountSen, paidOn }).run();
+    await tx.insert(debtPayments).values({ debtId, amountSen, paidOn });
   });
 }
 
 export async function deletePayment(owner: Viewer, paymentId: string): Promise<void> {
   assertOwner(owner);
-  db.transaction((tx) => {
-    const row = tx.select({ id: debtPayments.id }).from(debtPayments).where(eq(debtPayments.id, paymentId)).get();
+  await transaction(async (tx) => {
+    const [row] = await tx.select({ id: debtPayments.id }).from(debtPayments).where(eq(debtPayments.id, paymentId));
     if (!row) throw new ValidationError('payment', 'paymentGone');
-    tx.delete(debtPayments).where(eq(debtPayments.id, paymentId)).run();
+    await tx.delete(debtPayments).where(eq(debtPayments.id, paymentId));
   });
 }
 
@@ -174,8 +173,8 @@ const personKey = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase
  */
 export async function listDebts(owner: Viewer): Promise<DebtGroup[]> {
   assertOwner(owner);
-  const rows = db.select().from(debts).all();
-  const payments = db.select().from(debtPayments).orderBy(asc(debtPayments.paidOn), asc(debtPayments.id)).all();
+  const rows = await db.select().from(debts);
+  const payments = await db.select().from(debtPayments).orderBy(asc(debtPayments.paidOn), asc(debtPayments.id));
   const byDebt = new Map<string, DebtPayment[]>();
   for (const p of payments) {
     const list = byDebt.get(p.debtId) ?? [];

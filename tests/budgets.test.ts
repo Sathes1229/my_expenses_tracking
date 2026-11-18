@@ -39,10 +39,9 @@ afterEach(() => {
 // Only Date is faked, so the database and password hashing keep working.
 const at = (iso: string) => vi.useFakeTimers({ toFake: ['Date'], now: new Date(iso) });
 
-function spend(budgetId: string | null, totalSen: number, when: Date) {
-  db.insert(transactions)
-    .values({ merchant: 'Shop', occurredAt: when.getTime(), totalSen, paymentMethod: 'cash', createdBy: member.id, budgetId })
-    .run();
+async function spend(budgetId: string | null, totalSen: number, when: Date) {
+  await db.insert(transactions)
+    .values({ merchant: 'Shop', occurredAt: when.getTime(), totalSen, paymentMethod: 'cash', createdBy: member.id, budgetId });
 }
 
 describe('budgetState', () => {
@@ -77,7 +76,7 @@ describe('allocation history', () => {
     const { id } = await createBudget(owner, { name: 'Groceries', allocationSen: 80000 });
     await updateBudget(owner, id, { allocationSen: 90000 });
     expect(await allocationFor(id, '2026-11')).toBe(90000);
-    expect(db.select().from(budgetAllocations).where(eq(budgetAllocations.budgetId, id)).all()).toHaveLength(1);
+    expect(await db.select().from(budgetAllocations).where(eq(budgetAllocations.budgetId, id))).toHaveLength(1);
   });
 
   it('does not write an allocation when only the name or threshold changes', async () => {
@@ -86,8 +85,8 @@ describe('allocation history', () => {
     at('2026-11-15T04:00:00Z');
     await updateBudget(owner, id, { name: 'Food', thresholdPct: 90 });
     expect(await allocationFor(id, '2026-11')).toBe(80000);
-    expect(db.select().from(budgetAllocations).where(eq(budgetAllocations.budgetId, id)).all()).toHaveLength(1);
-    expect(db.select().from(budgets).where(eq(budgets.id, id)).get()).toMatchObject({ name: 'Food', thresholdPct: 90 });
+    expect(await db.select().from(budgetAllocations).where(eq(budgetAllocations.budgetId, id))).toHaveLength(1);
+    expect((await db.select().from(budgets).where(eq(budgets.id, id)))[0]).toMatchObject({ name: 'Food', thresholdPct: 90 });
   });
 });
 
@@ -96,12 +95,12 @@ describe('spentFor', () => {
     at('2026-11-15T04:00:00Z');
     const { id } = await createBudget(owner, { name: 'Groceries', allocationSen: 80000 });
     const { id: other } = await createBudget(owner, { name: 'Transport', allocationSen: 10000 });
-    spend(id, 1000, fromLocalDateTime('2026-11-01', '00:00')); // first instant of November
-    spend(id, 2000, fromLocalDateTime('2026-11-30', '23:59'));
-    spend(id, 4000, fromLocalDateTime('2026-12-01', '00:00')); // next month
-    spend(id, 8000, fromLocalDateTime('2026-10-31', '23:59')); // previous month
-    spend(other, 500, fromLocalDateTime('2026-11-10', '12:00'));
-    spend(null, 700, fromLocalDateTime('2026-11-10', '12:00'));
+    await spend(id, 1000, fromLocalDateTime('2026-11-01', '00:00')); // first instant of November
+    await spend(id, 2000, fromLocalDateTime('2026-11-30', '23:59'));
+    await spend(id, 4000, fromLocalDateTime('2026-12-01', '00:00')); // next month
+    await spend(id, 8000, fromLocalDateTime('2026-10-31', '23:59')); // previous month
+    await spend(other, 500, fromLocalDateTime('2026-11-10', '12:00'));
+    await spend(null, 700, fromLocalDateTime('2026-11-10', '12:00'));
 
     expect(await spentFor(id, '2026-11')).toBe(3000);
     expect(await spentFor(other, '2026-11')).toBe(500);
@@ -130,9 +129,9 @@ describe('listBudgetSummaries', () => {
   it('reports remaining as allocation minus spent, negative when over, with the state to match', async () => {
     at('2026-11-15T04:00:00Z');
     const { id } = await createBudget(owner, { name: 'Groceries', allocationSen: 10000 });
-    spend(id, 8000, new Date());
+    await spend(id, 8000, new Date());
     expect((await listBudgetSummaries(owner, '2026-11'))[0]).toMatchObject({ remainingSen: 2000, state: 'tight', spentSen: 8000 });
-    spend(id, 3000, new Date());
+    await spend(id, 3000, new Date());
     expect((await listBudgetSummaries(member, '2026-11'))[0]).toMatchObject({ id, name: 'Groceries', remainingSen: -1000, state: 'over' });
   });
 
@@ -164,7 +163,7 @@ describe('rules', () => {
       await expect(updateBudget(viewer, id, { allocationSen: 1 })).rejects.toThrow(ForbiddenError);
       await expect(archiveBudget(viewer, id)).rejects.toThrow(ForbiddenError);
     }
-    expect(db.select().from(budgets).all()).toHaveLength(1);
+    expect(await db.select().from(budgets)).toHaveLength(1);
     expect(await allocationFor(id, '2026-11')).toBe(10000);
   });
 
@@ -201,8 +200,8 @@ describe('rules', () => {
 
   it('keeps past transactions on an archived budget', async () => {
     const { id } = await createBudget(owner, { name: 'Groceries', allocationSen: 1 });
-    spend(id, 500, new Date());
+    await spend(id, 500, new Date());
     await archiveBudget(owner, id);
-    expect(db.select().from(transactions).where(eq(transactions.budgetId, id)).all()).toHaveLength(1);
+    expect(await db.select().from(transactions).where(eq(transactions.budgetId, id))).toHaveLength(1);
   });
 });

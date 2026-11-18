@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { transaction, type Tx } from '@/db/transaction';
 import { budgets, receiptUploads, transactionItems, transactions, user } from '@/db/schema';
 import type { Viewer } from '@/lib/auth/viewer';
 import { ForbiddenError, ValidationError, type ErrorKey } from '@/lib/errors';
@@ -50,7 +51,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // RM 1,000,000.00. Catches an extra zero or two typed by mistake.
 const TOTAL_MAX_SEN = 100_000_000;
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 const canEditRow = (viewer: Viewer, createdBy: string) => viewer.role === 'owner' || createdBy === viewer.id;
 
@@ -127,30 +127,28 @@ function clean(input: TransactionInput): Omit<Clean, 'budgetId'> {
 }
 
 /** A new row may only use an active budget. An existing row may also keep the one it has, even if archived. */
-function checkBudget(tx: Tx, budgetId: string | null, keep?: string | null): string | null {
+async function checkBudget(tx: Tx, budgetId: string | null, keep?: string | null): Promise<string | null> {
   if (budgetId === null) return null;
   if (budgetId === keep) return budgetId;
-  const row = tx.select({ archivedAt: budgets.archivedAt }).from(budgets).where(eq(budgets.id, budgetId)).get();
+  const [row] = await tx.select({ archivedAt: budgets.archivedAt }).from(budgets).where(eq(budgets.id, budgetId));
   if (!row || row.archivedAt !== null) throw new ValidationError('budget', 'chooseBudget');
   return budgetId;
 }
 
-function writeItems(tx: Tx, transactionId: string, items: ItemInput[]) {
+async function writeItems(tx: Tx, transactionId: string, items: ItemInput[]): Promise<void> {
   if (items.length === 0) return;
-  tx.insert(transactionItems)
-    .values(items.map((item, position) => ({ transactionId, position, ...item })))
-    .run();
+  await tx.insert(transactionItems).values(items.map((item, position) => ({ transactionId, position, ...item })));
 }
 
 /** Ties a receipt this person uploaded to the transaction saved from it. */
-function linkReceipt(tx: Tx, viewer: Viewer, transactionId: string, uploadId: string | undefined) {
+async function linkReceipt(tx: Tx, viewer: Viewer, transactionId: string, uploadId: string | undefined): Promise<void> {
   if (!uploadId) return;
-  tx.update(receiptUploads)
+  await tx
+    .update(receiptUploads)
     .set({ transactionId })
     .where(
       and(eq(receiptUploads.id, uploadId), eq(receiptUploads.uploadedBy, viewer.id), isNull(receiptUploads.transactionId)),
-    )
-    .run();
+    );
 }
 
 /**
@@ -174,16 +172,15 @@ async function alertAfterWrite(touched: { budgetId: string | null; occurredAt: n
 
 export async function createTransaction(viewer: Viewer, input: TransactionInput): Promise<{ id: string }> {
   const data = clean(input);
-  const created = db.transaction((tx) => {
-    const budgetId = checkBudget(tx, input.budgetId);
+  const created = await transaction(async (tx) => {
+    const budgetId = await checkBudget(tx, input.budgetId);
     const { items, ...columns } = data;
-    const { id } = tx
+    const [{ id }] = await tx
       .insert(transactions)
       .values({ ...columns, budgetId, createdBy: viewer.id })
-      .returning({ id: transactions.id })
-      .get();
-    writeItems(tx, id, items);
-    linkReceipt(tx, viewer, id, input.receiptUploadId);
+      .returning({ id: transactions.id });
+    await writeItems(tx, id, items);
+    await linkReceipt(tx, viewer, id, input.receiptUploadId);
     return { id, budgetId, occurredAt: data.occurredAt };
   });
   await alertAfterWrite([created]);
@@ -191,30 +188,29 @@ export async function createTransaction(viewer: Viewer, input: TransactionInput)
 }
 
 /** The row's maker, for the permission check. A missing row is its own error. */
-function owned(tx: Tx, viewer: Viewer, id: string) {
-  const row = tx
+async function owned(tx: Tx, viewer: Viewer, id: string) {
+  const [row] = await tx
     .select({ createdBy: transactions.createdBy, budgetId: transactions.budgetId, occurredAt: transactions.occurredAt })
     .from(transactions)
-    .where(eq(transactions.id, id))
-    .get();
+    .where(eq(transactions.id, id));
   if (!row) throw new ValidationError('transaction', 'transactionGone');
   if (!canEditRow(viewer, row.createdBy)) throw new ForbiddenError('onlyOwnTransactions');
   return row;
 }
 
 export async function updateTransaction(viewer: Viewer, id: string, input: TransactionInput): Promise<void> {
-  const touched = db.transaction((tx) => {
-    const existing = owned(tx, viewer, id);
+  const touched = await transaction(async (tx) => {
+    const existing = await owned(tx, viewer, id);
     const data = clean(input);
-    const budgetId = checkBudget(tx, input.budgetId, existing.budgetId);
+    const budgetId = await checkBudget(tx, input.budgetId, existing.budgetId);
     const { items, ...columns } = data;
-    tx.update(transactions)
+    await tx
+      .update(transactions)
       .set({ ...columns, budgetId, updatedAt: Date.now() })
-      .where(eq(transactions.id, id))
-      .run();
-    tx.delete(transactionItems).where(eq(transactionItems.transactionId, id)).run();
-    writeItems(tx, id, items);
-    linkReceipt(tx, viewer, id, input.receiptUploadId);
+      .where(eq(transactions.id, id));
+    await tx.delete(transactionItems).where(eq(transactionItems.transactionId, id));
+    await writeItems(tx, id, items);
+    await linkReceipt(tx, viewer, id, input.receiptUploadId);
     return [existing, { budgetId, occurredAt: data.occurredAt }];
   });
   // The old budget and month are re-checked too; the unique index keeps repeats harmless.
@@ -222,16 +218,16 @@ export async function updateTransaction(viewer: Viewer, id: string, input: Trans
 }
 
 export async function deleteTransaction(viewer: Viewer, id: string): Promise<void> {
-  const removed = db.transaction((tx) => {
-    const existing = owned(tx, viewer, id);
+  const removed = await transaction(async (tx) => {
+    const existing = await owned(tx, viewer, id);
     // Items go with it (cascade); the receipt record stays but points at nothing (set null).
-    tx.delete(transactions).where(eq(transactions.id, id)).run();
+    await tx.delete(transactions).where(eq(transactions.id, id));
     return existing;
   });
   await alertAfterWrite([removed]);
 }
 
-const hasReceiptSql = sql<number>`exists (select 1 from ${receiptUploads} where ${receiptUploads.transactionId} = ${transactions.id})`;
+const hasReceiptSql = sql<boolean>`exists (select 1 from ${receiptUploads} where ${receiptUploads.transactionId} = ${transactions.id})`;
 
 function selectRows() {
   return db
@@ -254,7 +250,7 @@ function selectRows() {
     .leftJoin(user, eq(user.id, transactions.createdBy));
 }
 
-type RawRow = ReturnType<ReturnType<typeof selectRows>['all']>[number];
+type RawRow = Awaited<ReturnType<typeof selectRows>>[number];
 
 function toRow(viewer: Viewer, r: RawRow): TransactionRow {
   return {
@@ -267,7 +263,7 @@ function toRow(viewer: Viewer, r: RawRow): TransactionRow {
     budgetName: r.budgetName ?? UNCATEGORISED,
     createdById: r.createdById,
     createdByName: r.createdByName ?? 'Unknown',
-    hasReceipt: Boolean(r.hasReceipt),
+    hasReceipt: r.hasReceipt,
     canEdit: canEditRow(viewer, r.createdById),
   };
 }
@@ -281,13 +277,12 @@ export type TransactionExtras = { receiptNumber: string | null; note: string | n
 export async function extrasFor(transactionIds: string[]): Promise<Map<string, TransactionExtras>> {
   const extras = new Map<string, TransactionExtras>();
   if (transactionIds.length === 0) return extras;
-  const rows = db
+  const rows = await db
     .select({ id: transactions.id, receiptNumber: transactions.receiptNumber, note: transactions.note })
     .from(transactions)
-    .where(inArray(transactions.id, transactionIds))
-    .all();
+    .where(inArray(transactions.id, transactionIds));
   for (const row of rows) extras.set(row.id, { receiptNumber: row.receiptNumber, note: row.note, items: [] });
-  const items = db
+  const items = await db
     .select({
       transactionId: transactionItems.transactionId,
       name: transactionItems.name,
@@ -297,18 +292,17 @@ export async function extrasFor(transactionIds: string[]): Promise<Map<string, T
     })
     .from(transactionItems)
     .where(inArray(transactionItems.transactionId, transactionIds))
-    .orderBy(asc(transactionItems.transactionId), asc(transactionItems.position))
-    .all();
+    .orderBy(asc(transactionItems.transactionId), asc(transactionItems.position));
   for (const { transactionId, ...item } of items) extras.get(transactionId)?.items.push(item);
   return extras;
 }
 
 /** `null` when it does not exist or the viewer may not see it: the two look the same on purpose. */
 export async function getTransaction(viewer: Viewer, id: string): Promise<TransactionDetail | null> {
-  const r = selectRows().where(eq(transactions.id, id)).get();
+  const [r] = await selectRows().where(eq(transactions.id, id));
   if (!r) return null;
   if (viewer.role === 'guest' && r.createdById !== viewer.id) return null;
-  const items = db
+  const items = await db
     .select({
       name: transactionItems.name,
       quantity: transactionItems.quantity,
@@ -317,13 +311,11 @@ export async function getTransaction(viewer: Viewer, id: string): Promise<Transa
     })
     .from(transactionItems)
     .where(eq(transactionItems.transactionId, id))
-    .orderBy(asc(transactionItems.position))
-    .all();
-  const upload = db
+    .orderBy(asc(transactionItems.position));
+  const [upload] = await db
     .select({ id: receiptUploads.id })
     .from(receiptUploads)
-    .where(eq(receiptUploads.transactionId, id))
-    .get();
+    .where(eq(receiptUploads.transactionId, id));
   return {
     ...toRow(viewer, r),
     items,
@@ -342,11 +334,10 @@ export async function listTransactions(viewer: Viewer, filter: TransactionFilter
   if (filter.paymentMethod) where.push(eq(transactions.paymentMethod, filter.paymentMethod));
   if (filter.budgetId === null) where.push(isNull(transactions.budgetId));
   else if (filter.budgetId !== undefined) where.push(eq(transactions.budgetId, filter.budgetId));
-  return selectRows()
+  const rows = await selectRows()
     .where(and(...where))
-    .orderBy(desc(transactions.occurredAt), desc(transactions.createdAt))
-    .all()
-    .map((r) => toRow(viewer, r));
+    .orderBy(desc(transactions.occurredAt), desc(transactions.createdAt));
+  return rows.map((r) => toRow(viewer, r));
 }
 
 /** People who may appear in the person filter: anyone who has a transaction. Names only. */
@@ -356,6 +347,5 @@ export async function listPeople(viewer: Viewer): Promise<{ id: string; name: st
     .selectDistinct({ id: user.id, name: user.name })
     .from(transactions)
     .innerJoin(user, eq(user.id, transactions.createdBy))
-    .orderBy(asc(user.name))
-    .all();
+    .orderBy(asc(user.name));
 }
