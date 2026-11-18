@@ -1,4 +1,5 @@
-# A fixed name keeps the volume called my-expenses_data whatever the folder is called.
+# A fixed name keeps the volumes called my-expenses_data and my-expenses_pgdata whatever the
+# folder is called.
 name: my-expenses
 
 services:
@@ -8,12 +9,76 @@ services:
       - "3100:3100"
     env_file: .env
     environment:
-      # Set here so they win over .env: the data must land on the volume.
-      DATABASE_PATH: /data/app.db
+      # Set here so they win over .env: inside Docker the database is the db service, and receipt
+      # photos must land on the volume.
+      DATABASE_URL: postgres://myexpenses:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/myexpenses
       UPLOADS_DIR: /data/uploads
     volumes:
       - data:/data
+    depends_on:
+      db:
+        condition: service_healthy
     restart: unless-stopped
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: myexpenses
+      POSTGRES_DB: myexpenses
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      # Text sorts by code point, as it did in SQLite and does in PGlite in the tests.
+      POSTGRES_INITDB_ARGS: --locale-provider=builtin --locale=C.UTF-8
+    ports:
+      # Loopback only: ports Docker publishes are not covered by a firewall such as ufw.
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U myexpenses -d myexpenses"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # A web UI for the database. Starts only with the admin profile (COMPOSE_PROFILES=admin in .env).
+  pgadmin:
+    image: dpage/pgadmin4:9
+    profiles: [admin]
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-owner@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-}
+      PGADMIN_SERVER_JSON_FILE: /pgadmin4/servers.json
+      PGADMIN_DISABLE_POSTFIX: "true"
+      # Behind Caddy: take the visitor's address and https from its X-Forwarded headers.
+      PGADMIN_CONFIG_PROXY_X_FOR_COUNT: 1
+      PGADMIN_CONFIG_PROXY_X_PROTO_COUNT: 1
+      PGADMIN_CONFIG_PROXY_X_HOST_COUNT: 1
+    ports:
+      - "127.0.0.1:5050:80"
+    volumes:
+      - pgadmin:/var/lib/pgadmin
+      - ./pgadmin/servers.json:/pgadmin4/servers.json:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # One-off scripts with the full source and dependencies, for example copying an old SQLite file:
+  #   docker compose run --rm tools node scripts/sqlite-to-postgres.ts /data/app.db
+  tools:
+    build:
+      context: .
+      target: build
+    profiles: [tools]
+    environment:
+      DATABASE_URL: postgres://myexpenses:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/myexpenses
+    volumes:
+      - data:/data:ro
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   data:
+  pgdata:
+  pgadmin:

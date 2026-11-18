@@ -37,3 +37,15 @@ describe('authEnv', () => {
     expect(() => authEnv(from({ BETTER_AUTH_SECRET: secret, APP_URL: 'localhost' }))).toThrow(/APP_URL is not a valid/);
   });
 });
+
+describe('DATABASE_URL', () => {
+  it('is read as given; empty counts as unset', () => {
+    const url = 'postgres://myexpenses:secret@127.0.0.1:5432/myexpenses';
+    expect(from({ DATABASE_URL: url }).DATABASE_URL).toBe(url);
+    expect(from({ DATABASE_URL: '' }).DATABASE_URL).toBeUndefined();
+  });
+
+  it('has replaced the SQLite file path', () => {
+    expect(from({ DATABASE_PATH: './data/app.db' })).not.toHaveProperty('DATABASE_PATH');
+  });
+});

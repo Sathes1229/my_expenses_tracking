@@ -12,7 +12,9 @@ file). To open it there: in File Explorer, open the folder, click the address ba
 Do this once, on a PC that has never run the app.
 
 1. Install Node.js: download the LTS version from https://nodejs.org and run the installer with
-   its default choices. Then close PowerShell and open it again in the project folder.
+   its default choices. Also install Docker Desktop from https://www.docker.com/products/docker-desktop/
+   and start it once: the app's database (PostgreSQL) runs in it. Then close PowerShell and open
+   it again in the project folder.
 2. Install what the app needs:
 
    ```powershell
@@ -25,7 +27,7 @@ Do this once, on a PC that has never run the app.
    Copy-Item .env.example .env
    ```
 
-4. Open `.env` in Notepad and fill in two lines:
+4. Open `.env` in Notepad and fill in four lines:
    - `APP_URL=`: the address everyone will open, for example `http://192.168.1.10:3100`.
      [Open it on phones and other devices](#open-it-on-phones-and-other-devices) shows how to
      find this PC's address.
@@ -36,10 +38,15 @@ Do this once, on a PC that has never run the app.
      node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
      ```
 
+   - `POSTGRES_PASSWORD=`: the database password. Make another value with the same command and
+     paste it here.
+   - `DATABASE_URL=`: replace `PASSWORD` with that same database password.
+
    Save the file.
-5. Build the app, then start it:
+5. Start the database, build the app, then start it:
 
    ```powershell
+   docker compose up -d --wait db
    npm run build
    npm start
    ```
@@ -63,9 +70,10 @@ To put the icon on the desktop (on a new PC, or if it was deleted):
 2. Right-click the new shortcut, choose **Properties > Change Icon**, and pick `my-expenses.ico`
    from the project folder.
 
-You can also start it from PowerShell in the project folder:
+You can also start it from PowerShell in the project folder, with Docker Desktop running:
 
 ```powershell
+docker compose up -d --wait db
 npm start
 ```
 
@@ -208,15 +216,25 @@ minutes, the page asks you to wait before trying again.
 
 ## Back up your data
 
-All the expenses, accounts and receipt photos are in the `data` folder in the project folder.
+The expenses and accounts are in the PostgreSQL database in Docker Desktop; the receipt photos are
+in the `data` folder in the project folder.
 
-1. Stop the app (`Ctrl+C`). A copy made while it runs can miss recent changes or be damaged.
-2. Copy the whole `data` folder to a USB drive or a cloud folder. Add the date to the copy's name,
-   for example `data 2026-11-13`.
-3. Start the app again.
+1. With Docker Desktop running, save the database to a dated file:
 
-To restore a backup: stop the app, replace the `data` folder with your copy (rename it back to
-`data`), and start the app.
+   ```powershell
+   docker compose exec -T db pg_dump -U myexpenses -Fc myexpenses -f /tmp/backup.dump
+   docker compose cp db:/tmp/backup.dump "myexpenses $(Get-Date -Format yyyy-MM-dd).dump"
+   ```
+
+2. Copy that file and the `data` folder to a USB drive or a cloud folder.
+
+To restore a backup: stop the app, put the `data` folder back, and load the database file (use
+your file's name):
+
+```powershell
+docker compose cp "myexpenses 2026-11-13.dump" db:/tmp/backup.dump
+docker compose exec -T db pg_restore -U myexpenses -d myexpenses --clean --if-exists --no-owner /tmp/backup.dump
+```
 
 ## Moving to a server
 

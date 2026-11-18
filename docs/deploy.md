@@ -1,7 +1,8 @@
 # Running My Expenses on a server
 
 This moves the app from the home PC to a Linux server with its own domain and HTTPS. The app runs
-in Docker; its database and receipt photos live in a Docker volume called `my-expenses_data`.
+in Docker next to its PostgreSQL database. The database lives in a Docker volume called
+`my-expenses_pgdata`, the receipt photos in one called `my-expenses_data`.
 
 You need:
 
@@ -38,7 +39,17 @@ nano .env
 - Set `APP_URL` to the domain, with `https` and no port: `APP_URL=https://expenses.example.com`.
 - Leave `TRUST_PROXY` for step 2.
 - The keys and `BETTER_AUTH_SECRET` can stay as they are.
-- `DATABASE_PATH` and `UPLOADS_DIR` do not matter here: `compose.yaml` points them at the volume.
+- Give the database its own password. This puts a new random one at the end of `.env` without
+  showing it:
+
+  ```sh
+  echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> .env
+  ```
+
+  If `.env` already had a `POSTGRES_PASSWORD` line from the PC, delete that line first.
+- `DATABASE_URL` and `UPLOADS_DIR` do not matter here: `compose.yaml` points them at the database
+  and the volume.
+- To look at the data in a browser later, see "Looking at the data with pgAdmin" below.
 
 ## 2. Put Caddy in front, before the app first starts
 
@@ -58,7 +69,8 @@ because the notes on it are about Caddy.
    ```
 
    A firewall such as `ufw` does not block ports that Docker publishes, so this line is what
-   closes port 3100 to the outside.
+   closes port 3100 to the outside. `compose.yaml` already publishes the database (5432) and
+   pgAdmin (5050) on 127.0.0.1 only.
 2. Set `TRUST_PROXY=1` in `.env`. The section "Why TRUST_PROXY" below says why it belongs with
    Caddy.
 3. Install Caddy from its official packages: https://caddyserver.com/docs/install
@@ -85,24 +97,30 @@ The first build takes a few minutes.
 
 Skip this step for a fresh start. To bring the PC's data, do it now, before the app first starts.
 
-1. On the PC, stop the app (`Ctrl+C`), then copy the whole `data` folder to the server, next to
-   `compose.yaml`:
+1. On the PC, stop the app (`Ctrl+C`), save the database to a file, and copy it and the receipt
+   photos to the server, next to `compose.yaml`:
 
    ```sh
-   scp -r data you@your-server:~/my-expenses/
+   docker compose exec -T db pg_dump -U myexpenses -Fc myexpenses > myexpenses.dump
+   scp myexpenses.dump you@your-server:~/my-expenses/
+   scp -r data/uploads you@your-server:~/my-expenses/uploads
    ```
 
-2. On the server, copy it into the volume and give it to the app's user:
+2. On the server, load the database, then copy the photos into the volume and give them to the
+   app's user:
 
    ```sh
-   docker compose run --rm --user root --entrypoint sh -v "$PWD/data:/from:ro" app \
-     -c 'rm -rf /data/* && cp -a /from/. /data/ && chown -R node:node /data'
+   docker compose up -d --wait db
+   docker compose exec -T db pg_restore -U myexpenses -d myexpenses --no-owner < myexpenses.dump
+   docker compose run --rm --no-deps --user root --entrypoint sh -v "$PWD/uploads:/from:ro" app \
+     -c 'mkdir -p /data/uploads && cp -a /from/. /data/uploads/ && chown -R node:node /data'
    ```
 
-   This creates the volume if it does not exist yet. The command empties the volume before
-   copying, so if you ever repeat it on a server where the app has already run, no file from the
-   old database is left beside the copied one. In that case run `docker compose stop` before it
-   and `docker compose up -d` after it.
+   Then delete `myexpenses.dump` and `uploads` from the server folder (`rm -rf myexpenses.dump
+   uploads`): they hold the whole household's data and are not needed any more.
+
+A PC still on the SQLite version (a `data/app.db` file and no `POSTGRES_PASSWORD` in `.env`) moves
+the same way as a server does: see section 7.
 
 ## 5. Start it
 
@@ -119,38 +137,94 @@ that address: sign-in is set up for it.
 - Fresh start: the page that creates the owner account appears. Create the owner account straight
   away, before you share the address with anyone.
 - Moved data: sign in with your usual account. Invite links made on the PC point at the PC's
-  address, so make new ones. Then delete the copied folder from the server (`rm -rf data`). It
-  holds the whole database and is not needed any more.
+  address, so make new ones.
 
 Day to day:
 
 - After changing `.env`, run `docker compose up -d`. A plain `docker compose restart` keeps the
   old settings.
 - To update the app: `git pull`, then `docker compose up -d --build`.
-- To stop it: `docker compose down`. The data stays in the volume. Never add `-v` to that
-  command: it deletes the volume, and every expense with it.
+- To stop it: `docker compose down`. The data stays in the volumes. Never add `-v` to that
+  command: it deletes the volumes, and every expense with them.
 
-## 6. Back up the volume
+## 6. Back up the database and the photos
 
-Stop the app, pack the volume into a dated file in `backups/`, and start the app again:
+Two files make a full backup: the database, saved with `pg_dump` while the app keeps running, and
+the photos volume, packed while the app is stopped for a moment:
 
 ```sh
-docker compose stop
-docker compose run --rm --user root --entrypoint sh -v "$PWD/backups:/backups" app \
+mkdir -p backups
+docker compose exec -T db pg_dump -U myexpenses -Fc myexpenses > backups/myexpenses-$(date +%F).dump
+docker compose stop app
+docker compose run --rm --no-deps --user root --entrypoint sh -v "$PWD/backups:/backups" app \
   -c 'tar czf /backups/my-expenses-$(date +%F).tar.gz -C /data .'
-docker compose start
+docker compose start app
 ```
 
 Copy the files in `backups/` off the server, for example to the home PC.
 
-To restore one, replace the date with the backup's:
+To restore, replace the dates with the backup's:
 
 ```sh
-docker compose stop
-docker compose run --rm --user root --entrypoint sh -v "$PWD/backups:/backups:ro" app \
+docker compose stop app
+docker compose exec -T db pg_restore -U myexpenses -d myexpenses --clean --if-exists --no-owner \
+  < backups/myexpenses-2026-11-13.dump
+docker compose run --rm --no-deps --user root --entrypoint sh -v "$PWD/backups:/backups:ro" app \
   -c 'rm -rf /data/* && tar xzf /backups/my-expenses-2026-11-13.tar.gz -C /data && chown -R node:node /data'
-docker compose start
+docker compose start app
 ```
+
+## 7. Moving a server from SQLite to PostgreSQL
+
+Versions before November 2026 kept everything in one SQLite file, `/data/app.db` in the
+`my-expenses_data` volume. To move such a server, after `git pull`:
+
+1. Add `POSTGRES_PASSWORD` to `.env` as in step 1, then `docker compose --profile tools build`.
+2. `docker compose stop app`, and make the tar backup of section 6. It holds `app.db`.
+3. Copy the data. The script runs the database migrations, refuses a database that already has
+   rows, copies every table, and checks row counts, money totals and every value before it saves
+   anything:
+
+   ```sh
+   docker compose up -d --wait db
+   docker compose run --rm tools node scripts/sqlite-to-postgres.ts /data/app.db
+   ```
+
+   It ends with `OK: 18 tables copied and checked, committed.` Anything else means nothing was
+   saved: keep the app stopped, and read the error.
+4. `docker compose up -d`.
+
+The script only reads `app.db`, so the old file stays in the volume. To go back to the SQLite
+version in the first hours (anything entered since the switch is lost), check out the last SQLite
+commit and start the app as before:
+
+```sh
+docker compose down
+git checkout 0381bf8
+docker compose up -d --build app
+```
+
+## Looking at the data with pgAdmin
+
+pgAdmin is a web page for browsing tables and running SQL. It is part of `compose.yaml` but starts
+only when `.env` has `COMPOSE_PROFILES=admin`, together with a sign-in password:
+
+```sh
+echo "COMPOSE_PROFILES=admin" >> .env
+echo "PGADMIN_DEFAULT_EMAIL=owner@example.com" >> .env
+echo "PGADMIN_DEFAULT_PASSWORD=$(openssl rand -hex 16)" >> .env
+docker compose up -d
+```
+
+It listens on `127.0.0.1:5050` only. Put it behind Caddy on an address only you can reach (a VPN
+such as Tailscale, or `basic_auth`), never openly on the internet. Sign in with the email and
+password from `.env` (`grep PGADMIN .env` shows them). The `myexpenses` database is already listed
+under Servers; the first time you open it, pgAdmin asks for the database password, which is
+`POSTGRES_PASSWORD` in `.env`.
+
+pgAdmin can change and delete rows. To only look, use the Query Tool with `select` statements.
+Times in the app's own tables are milliseconds since 1970; `to_timestamp(created_at / 1000.0)`
+shows them as dates.
 
 ## Notes on Caddy
 
@@ -211,7 +285,8 @@ What you can do:
   `owner-reset` to clear the reset page's limit):
 
   ```sh
-  docker compose exec app node -e "require('better-sqlite3')('/data/app.db').prepare(\"delete from login_attempts where key = 'user:' || lower(?)\").run(process.argv[1])" yourusername
+  echo "delete from login_attempts where key = 'user:' || lower(:'name');" |
+    docker compose exec -T db psql -U myexpenses -d myexpenses -v name=yourusername
   ```
 
   Whoever caused it can lock it again, so this is short relief.
