@@ -2,7 +2,7 @@
  * Copies My Expenses data from the old SQLite file into an empty PostgreSQL database, checks it,
  * and commits only when every table matches. Run once, when moving a server off SQLite:
  *
- *   DATABASE_URL=postgres://... node scripts/sqlite-to-postgres.ts /data/app.db
+ *   DATABASE_URL=postgres://... node scripts/sqlite-to-postgres.ts /data/app.db [--dry-run]
  *
  * It runs the app's migrations first, refuses a database that already has rows, copies every
  * table in foreign-key order inside one transaction, then compares row counts, money totals and
@@ -174,9 +174,14 @@ async function checkTable(pg: Queryable, sqlite: DatabaseSync, table: string, co
 /**
  * Copies and checks inside one transaction on `pg`, committing only when every table matches.
  * Throws ImportMismatchError (with the report) on a difference, or the database's own error, after
- * rolling back. `pg` must be one connection, with the app's migrations already applied.
+ * rolling back. `pg` must be one connection, with the app's migrations already applied. A dry run
+ * does everything but always rolls back, to rehearse the copy while the app keeps running.
  */
-export async function copySqliteToPostgres(sqlite: DatabaseSync, pg: Queryable): Promise<ImportReport> {
+export async function copySqliteToPostgres(
+  sqlite: DatabaseSync,
+  pg: Queryable,
+  { dryRun = false }: { dryRun?: boolean } = {},
+): Promise<ImportReport> {
   const target = await postgresColumns(pg);
   const source = sqliteTables(sqlite);
 
@@ -220,7 +225,7 @@ export async function copySqliteToPostgres(sqlite: DatabaseSync, pg: Queryable):
     }
     const report = { tables: reports, ok: reports.every((t) => t.ok) };
     if (!report.ok) throw new ImportMismatchError(report);
-    await pg.query('commit');
+    await pg.query(dryRun ? 'rollback' : 'commit');
     return report;
   } catch (error) {
     await pg.query('rollback');
@@ -252,10 +257,11 @@ function openCopy(path: string): DatabaseSync {
 }
 
 async function main(): Promise<void> {
-  const path = process.argv[2];
+  const dryRun = process.argv.includes('--dry-run');
+  const path = process.argv.slice(2).find((arg) => arg !== '--dry-run');
   const url = process.env.DATABASE_URL;
   if (!path || !url) {
-    console.error('Usage: DATABASE_URL=postgres://... node scripts/sqlite-to-postgres.ts /path/to/app.db');
+    console.error('Usage: DATABASE_URL=postgres://... node scripts/sqlite-to-postgres.ts /path/to/app.db [--dry-run]');
     process.exitCode = 2;
     return;
   }
@@ -266,9 +272,13 @@ async function main(): Promise<void> {
   await client.connect();
   try {
     await migrate(drizzle({ client }), { migrationsFolder: fileURLToPath(new URL('../drizzle', import.meta.url)) });
-    const report = await copySqliteToPostgres(openCopy(path), client);
+    const report = await copySqliteToPostgres(openCopy(path), client, { dryRun });
     console.log(formatReport(report));
-    console.log(`\nOK: ${report.tables.length} tables copied and checked, committed.`);
+    console.log(
+      dryRun
+        ? `\nDRY RUN OK: ${report.tables.length} tables copied and checked, then rolled back.`
+        : `\nOK: ${report.tables.length} tables copied and checked, committed.`,
+    );
   } catch (error) {
     if (error instanceof ImportMismatchError) console.log(formatReport(error.report));
     console.error(`\nFAILED: ${(error as Error).message}`);

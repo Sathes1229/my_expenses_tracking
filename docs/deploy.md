@@ -101,10 +101,14 @@ Skip this step for a fresh start. To bring the PC's data, do it now, before the 
    photos to the server, next to `compose.yaml`:
 
    ```sh
-   docker compose exec -T db pg_dump -U myexpenses -Fc myexpenses > myexpenses.dump
+   docker compose exec -T db pg_dump -U myexpenses -Fc myexpenses -f /tmp/myexpenses.dump
+   docker compose cp db:/tmp/myexpenses.dump myexpenses.dump
    scp myexpenses.dump you@your-server:~/my-expenses/
    scp -r data/uploads you@your-server:~/my-expenses/uploads
    ```
+
+   The dump is written inside the container and copied out, because Windows PowerShell would
+   damage a binary file sent through `>`.
 
 2. On the server, load the database, then copy the photos into the volume and give them to the
    app's user:
@@ -180,19 +184,34 @@ Versions before November 2026 kept everything in one SQLite file, `/data/app.db`
 `my-expenses_data` volume. To move such a server, after `git pull`:
 
 1. Add `POSTGRES_PASSWORD` to `.env` as in step 1, then `docker compose --profile tools build`.
-2. `docker compose stop app`, and make the tar backup of section 6. It holds `app.db`.
-3. Copy the data. The script runs the database migrations, refuses a database that already has
+2. Rehearse the copy while the app still runs. It copies and checks everything, then throws the
+   copy away, so problems in the data show up before the site goes down:
+
+   ```sh
+   docker compose up -d --wait db
+   docker compose run --rm tools node scripts/sqlite-to-postgres.ts /data/app.db --dry-run
+   ```
+
+3. Stop the app and pack the volume, which holds `app.db` and the photos:
+
+   ```sh
+   docker compose stop app
+   mkdir -p backups
+   docker compose run --rm --no-deps --user root --entrypoint sh -v "$PWD/backups:/backups" app \
+     -c 'tar czf /backups/my-expenses-$(date +%F).tar.gz -C /data .'
+   ```
+
+4. Copy the data. The script runs the database migrations, refuses a database that already has
    rows, copies every table, and checks row counts, money totals and every value before it saves
    anything:
 
    ```sh
-   docker compose up -d --wait db
    docker compose run --rm tools node scripts/sqlite-to-postgres.ts /data/app.db
    ```
 
    It ends with `OK: 18 tables copied and checked, committed.` Anything else means nothing was
    saved: keep the app stopped, and read the error.
-4. `docker compose up -d`.
+5. `docker compose up -d`.
 
 The script only reads `app.db`, so the old file stays in the volume. To go back to the SQLite
 version in the first hours (anything entered since the switch is lost), check out the last SQLite

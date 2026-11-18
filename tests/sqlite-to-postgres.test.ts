@@ -121,6 +121,13 @@ describe('copySqliteToPostgres', () => {
     expect(chat.map((m) => m.content)).toEqual(['question', 'answer']);
   });
 
+  it('checks everything in a dry run, then rolls back and leaves PostgreSQL empty', async () => {
+    const report = await copySqliteToPostgres(oldDatabase(), target(), { dryRun: true });
+    expect(report.ok).toBe(true);
+    expect(report.tables.find((t) => t.name === 'transactions')?.postgresRows).toBe(2);
+    expect(await countAll()).toBe(0);
+  });
+
   it('refuses a database that already has rows, and changes nothing', async () => {
     await db.insert(schema.settings).values({ key: 'existing', value: '1' });
     await expect(copySqliteToPostgres(oldDatabase(), target())).rejects.toThrow(/already has rows in: settings/);
