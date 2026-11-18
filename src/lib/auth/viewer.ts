@@ -29,7 +29,7 @@ export async function stateFromHeaders(requestHeaders: Headers): Promise<Session
   });
   if (!found) return null;
   // Role, name and removal come from the user row on every call, so changes apply on the next request.
-  const row = db
+  const [row] = await db
     .select({
       id: user.id,
       name: user.name,
@@ -39,8 +39,7 @@ export async function stateFromHeaders(requestHeaders: Headers): Promise<Session
       locale: user.locale,
     })
     .from(user)
-    .where(eq(user.id, found.user.id))
-    .get();
+    .where(eq(user.id, found.user.id));
   if (!row || row.removedAt) return null;
   return {
     viewer: { id: row.id, role: row.role, displayName: row.name },

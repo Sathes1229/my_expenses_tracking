@@ -31,7 +31,7 @@ beforeEach(async () => {
   guest = { id: g.id, role: 'guest', displayName: 'Ali' };
 });
 
-const row = (id: string) => db.select().from(user).where(eq(user.id, id)).get();
+const row = async (id: string) => (await db.select().from(user).where(eq(user.id, id)))[0];
 
 describe('owner-only functions', () => {
   it('throw ForbiddenError for a member or guest', async () => {
@@ -41,7 +41,7 @@ describe('owner-only functions', () => {
       await expect(resetPassword(viewer, guest.id)).rejects.toThrow(ForbiddenError);
       await expect(removePerson(viewer, guest.id)).rejects.toThrow(ForbiddenError);
     }
-    expect(row(guest.id)).toMatchObject({ role: 'guest', removedAt: null, mustChangePassword: false });
+    expect(await row(guest.id)).toMatchObject({ role: 'guest', removedAt: null, mustChangePassword: false });
   });
 });
 
@@ -64,8 +64,8 @@ describe('changes take effect on the next request', () => {
     await removePerson(owner, member.id);
 
     expect(await viewerFromHeaders(headers)).toBeNull();
-    expect(db.select().from(session).where(eq(session.userId, member.id)).all()).toHaveLength(0);
-    expect(row(member.id)?.removedAt).toBeInstanceOf(Date);
+    expect(await db.select().from(session).where(eq(session.userId, member.id))).toHaveLength(0);
+    expect((await row(member.id))?.removedAt).toBeInstanceOf(Date);
     expect(await signIn('siti', 'password1', '1.1.1.1')).toEqual({ ok: false, reason: 'invalid' });
   });
 
@@ -81,45 +81,43 @@ describe('changes take effect on the next request', () => {
 
 describe('changeRole', () => {
   it('clears the assistant conversation of a member made a guest, and keeps their AI usage', async () => {
-    const say = (userId: string, content: string) =>
-      db.insert(chatMessages).values({ userId, role: 'user', content, createdAt: Date.now() }).run();
-    say(member.id, 'How much did the household spend on groceries?');
-    say(owner.id, 'Owner question');
-    say(guest.id, 'Guest question');
-    db.insert(aiUsage)
-      .values({ userId: member.id, day: '2026-11-13', model: 'claude-haiku-5-5', inputTokens: 1, outputTokens: 1, costMicroUsd: 1 })
-      .run();
-    const chatOf = (userId: string) => db.select().from(chatMessages).where(eq(chatMessages.userId, userId)).all();
+    const say = async (userId: string, content: string) =>
+      await db.insert(chatMessages).values({ userId, role: 'user', content, createdAt: Date.now() });
+    await say(member.id, 'How much did the household spend on groceries?');
+    await say(owner.id, 'Owner question');
+    await say(guest.id, 'Guest question');
+    await db.insert(aiUsage)
+      .values({ userId: member.id, day: '2026-11-13', model: 'claude-haiku-5-5', inputTokens: 1, outputTokens: 1, costMicroUsd: 1 });
+    const chatOf = async (userId: string) => await db.select().from(chatMessages).where(eq(chatMessages.userId, userId));
 
     await changeRole(owner, member.id, 'guest');
 
-    expect(chatOf(member.id)).toHaveLength(0);
-    expect(chatOf(owner.id)).toHaveLength(1);
-    expect(chatOf(guest.id)).toHaveLength(1);
-    expect(db.select().from(aiUsage).where(eq(aiUsage.userId, member.id)).all()).toHaveLength(1);
+    expect(await chatOf(member.id)).toHaveLength(0);
+    expect(await chatOf(owner.id)).toHaveLength(1);
+    expect(await chatOf(guest.id)).toHaveLength(1);
+    expect(await db.select().from(aiUsage).where(eq(aiUsage.userId, member.id))).toHaveLength(1);
 
     // Back to member: nothing more to clear, and a guest made a member keeps theirs.
-    say(member.id, 'Asked as a guest');
+    await say(member.id, 'Asked as a guest');
     await changeRole(owner, member.id, 'member');
     await changeRole(owner, guest.id, 'member');
-    expect(chatOf(member.id)).toHaveLength(1);
-    expect(chatOf(guest.id)).toHaveLength(1);
+    expect(await chatOf(member.id)).toHaveLength(1);
+    expect(await chatOf(guest.id)).toHaveLength(1);
   });
 });
 
 describe('removePerson', () => {
   it('keeps their transactions', async () => {
-    db.insert(transactions)
-      .values({ merchant: 'Shop', occurredAt: Date.now(), totalSen: 1250, paymentMethod: 'cash', createdBy: member.id })
-      .run();
+    await db.insert(transactions)
+      .values({ merchant: 'Shop', occurredAt: Date.now(), totalSen: 1250, paymentMethod: 'cash', createdBy: member.id });
     await removePerson(owner, member.id);
-    expect(db.select().from(transactions).where(eq(transactions.createdBy, member.id)).all()).toHaveLength(1);
-    expect(row(member.id)?.name).toBe('Siti');
+    expect(await db.select().from(transactions).where(eq(transactions.createdBy, member.id))).toHaveLength(1);
+    expect((await row(member.id))?.name).toBe('Siti');
   });
 
   it('cannot remove the owner', async () => {
     await expect(removePerson(owner, owner.id)).rejects.toThrow(ValidationError);
-    expect(row(owner.id)?.removedAt).toBeNull();
+    expect((await row(owner.id))?.removedAt).toBeNull();
   });
 
   it('refuses someone already removed or unknown', async () => {
@@ -132,12 +130,12 @@ describe('removePerson', () => {
 describe('changeRole', () => {
   it('cannot change the owner', async () => {
     await expect(changeRole(owner, owner.id, 'guest')).rejects.toThrow(ValidationError);
-    expect(row(owner.id)?.role).toBe('owner');
+    expect((await row(owner.id))?.role).toBe('owner');
   });
 
   it('only switches between member and guest', async () => {
     await expect(changeRole(owner, member.id, 'owner' as 'guest')).rejects.toThrow(ValidationError);
-    expect(row(member.id)?.role).toBe('member');
+    expect((await row(member.id))?.role).toBe('member');
   });
 
   it('refuses a removed person', async () => {
@@ -153,7 +151,7 @@ describe('resetPassword', () => {
     const { tempPassword } = await resetPassword(owner, member.id);
 
     expect(tempPassword.length).toBeGreaterThanOrEqual(10);
-    expect(row(member.id)?.mustChangePassword).toBe(true);
+    expect((await row(member.id))?.mustChangePassword).toBe(true);
     expect(await viewerFromHeaders(headers)).toBeNull();
     expect((await signIn('siti', 'password1', '1.1.1.1')).ok).toBe(false);
     expect(await signIn('siti', tempPassword, '1.1.1.1')).toEqual({ ok: true });
@@ -179,14 +177,14 @@ describe('resetPassword', () => {
 describe('updateProfile', () => {
   it('changes the display name, trimmed, for anyone', async () => {
     await updateProfile(guest, { displayName: '  Ali Baba ' });
-    expect(row(guest.id)?.name).toBe('Ali Baba');
+    expect((await row(guest.id))?.name).toBe('Ali Baba');
   });
 
   it('needs 1 to 40 characters', async () => {
     await expect(updateProfile(member, { displayName: '   ' })).rejects.toThrow(ValidationError);
     await expect(updateProfile(member, { displayName: 'x'.repeat(41) })).rejects.toThrow(ValidationError);
     await updateProfile(member, { displayName: 'x'.repeat(40) });
-    expect(row(member.id)?.name).toBe('x'.repeat(40));
+    expect((await row(member.id))?.name).toBe('x'.repeat(40));
   });
 });
 

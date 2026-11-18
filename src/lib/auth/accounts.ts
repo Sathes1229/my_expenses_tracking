@@ -37,11 +37,11 @@ export function displayNameError(displayName: string): Problem | null {
 }
 
 export async function hasAnyUser(): Promise<boolean> {
-  return db.select({ id: user.id }).from(user).limit(1).get() !== undefined;
+  return (await db.select({ id: user.id }).from(user).limit(1)).length > 0;
 }
 
-function usernameTaken(normalized: string): boolean {
-  return db.select({ id: user.id }).from(user).where(eq(user.username, normalized)).get() !== undefined;
+async function usernameTaken(normalized: string): Promise<boolean> {
+  return (await db.select({ id: user.id }).from(user).where(eq(user.username, normalized))).length > 0;
 }
 
 /**
@@ -64,7 +64,7 @@ export async function createAccount(input: {
     if (message) throw new ValidationError(field, message);
   }
   const username = normalizeUsername(input.username);
-  if (usernameTaken(username)) throw new ValidationError('username', 'usernameTaken');
+  if (await usernameTaken(username)) throw new ValidationError('username', 'usernameTaken');
 
   // Same calls as Better Auth's own server-side createUser (admin plugin), without its extra endpoints.
   const ctx = await getAuth().$context;
@@ -83,7 +83,7 @@ export async function createAccount(input: {
     );
   } catch (error) {
     // Someone took the username between the check above and the insert.
-    if (usernameTaken(username)) throw new ValidationError('username', 'usernameTaken');
+    if (await usernameTaken(username)) throw new ValidationError('username', 'usernameTaken');
     throw error;
   }
   try {
@@ -155,5 +155,5 @@ export async function replaceTemporaryPassword(
     .map((s) => s.token);
   if (others.length > 0) await ctx.internalAdapter.deleteSessions(others);
   // Cleared last, so no other session is ever both alive and free of the flag.
-  db.update(user).set({ mustChangePassword: false }).where(eq(user.id, userId)).run();
+  await db.update(user).set({ mustChangePassword: false }).where(eq(user.id, userId));
 }

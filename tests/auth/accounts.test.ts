@@ -65,7 +65,7 @@ describe('createAccount', () => {
       role: 'member',
       mustChangePassword: true,
     });
-    const row = db.select().from(user).where(eq(user.id, id)).get();
+    const row = (await db.select().from(user).where(eq(user.id, id)))[0];
     expect(row).toMatchObject({
       username: 'siti.01',
       name: 'Siti',
@@ -148,11 +148,11 @@ describe('signIn', () => {
     for (const username of ['x'.repeat(10_000), 'siti; drop', 'ab', 'Ṣiti']) {
       expect(await signIn(username, 'password1', '1.1.1.1')).toEqual({ ok: false, reason: 'invalid' });
     }
-    expect(db.select().from(loginAttempts).all()).toHaveLength(0);
+    expect(await db.select().from(loginAttempts)).toHaveLength(0);
   });
 
   it('refuses a removed person', async () => {
-    db.update(user).set({ removedAt: new Date() }).where(eq(user.username, 'siti')).run();
+    await db.update(user).set({ removedAt: new Date() }).where(eq(user.username, 'siti'));
     expect(await signIn('siti', 'password1', '1.1.1.1')).toEqual({ ok: false, reason: 'invalid' });
   });
 
@@ -200,10 +200,10 @@ describe('viewerFromHeaders', () => {
 
     expect(await viewerFromHeaders(headers)).toEqual({ id, role: 'member', displayName: 'Siti' });
 
-    db.update(user).set({ role: 'guest', name: 'Siti A' }).where(eq(user.id, id)).run();
+    await db.update(user).set({ role: 'guest', name: 'Siti A' }).where(eq(user.id, id));
     expect(await viewerFromHeaders(headers)).toEqual({ id, role: 'guest', displayName: 'Siti A' });
 
-    db.update(user).set({ removedAt: new Date() }).where(eq(user.id, id)).run();
+    await db.update(user).set({ removedAt: new Date() }).where(eq(user.id, id));
     expect(await viewerFromHeaders(headers)).toBeNull();
   });
 });
@@ -221,7 +221,7 @@ describe('replaceTemporaryPassword', () => {
     await expect(replaceTemporaryPassword(id, 'short')).rejects.toThrow(ValidationError);
 
     await replaceTemporaryPassword(id, 'myownpass1');
-    expect(db.select().from(user).where(eq(user.id, id)).get()?.mustChangePassword).toBe(false);
+    expect((await db.select().from(user).where(eq(user.id, id)))[0]?.mustChangePassword).toBe(false);
     expect(await signIn('siti', 'myownpass1', '1.1.1.1')).toEqual({ ok: true });
     expect((await signIn('siti', 'temporary1', '1.1.1.1')).ok).toBe(false);
   });

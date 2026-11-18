@@ -45,7 +45,7 @@ describe('resetOwnerPassword', () => {
   it('stores a hash of the used token, never the token', async () => {
     env.OWNER_RESET_TOKEN = 'abc123';
     await resetOwnerPassword('abc123', 'newpassword1');
-    const rows = db.select().from(settings).all();
+    const rows = await db.select().from(settings);
     expect(rows).toHaveLength(1);
     expect(rows[0].value).not.toContain('abc123');
   });
@@ -70,7 +70,7 @@ describe('resetOwnerPassword', () => {
     expect(await resetOwnerPassword('abc123', 'newpassword1')).toBe('ok');
 
     expect(await viewerFromHeaders(headers)).toBeNull();
-    expect(db.select().from(session).where(eq(session.userId, ownerId)).all()).toEqual([]);
+    expect(await db.select().from(session).where(eq(session.userId, ownerId))).toEqual([]);
   });
 
   it('rejects a short new password without using up the token', async () => {

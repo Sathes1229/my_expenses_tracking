@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { transaction } from '@/db/transaction';
 import { invites } from '@/db/schema';
 import { authEnv } from '@/lib/env';
 import { ValidationError, type Problem } from '@/lib/errors';
@@ -28,9 +29,9 @@ const hashToken = (token: string) => createHash('sha256').update(token, 'utf8').
 
 const isInviteRole = (role: string): role is InviteRole => role === 'member' || role === 'guest';
 
-function findByToken(token: string): InviteRow | undefined {
+async function findByToken(token: string): Promise<InviteRow | undefined> {
   if (!token) return undefined;
-  return db.select().from(invites).where(eq(invites.tokenHash, hashToken(token))).get();
+  return (await db.select().from(invites).where(eq(invites.tokenHash, hashToken(token))))[0];
 }
 
 /** Used and revoked outrank expiry: they say what happened to the link, not just its age. */
@@ -54,7 +55,7 @@ export async function createInvite(owner: Viewer, role: InviteRole): Promise<{ i
 
   const token = randomBytes(32).toString('base64url');
   const createdAt = Date.now();
-  const row = db
+  const [row] = await db
     .insert(invites)
     .values({
       tokenHash: hashToken(token),
@@ -63,19 +64,14 @@ export async function createInvite(owner: Viewer, role: InviteRole): Promise<{ i
       createdAt,
       expiresAt: createdAt + LIFETIME_MS,
     })
-    .returning({ id: invites.id })
-    .get();
+    .returning({ id: invites.id });
   return { id: row.id, token };
 }
 
 export async function listInvites(owner: Viewer): Promise<InviteSummary[]> {
   assertOwner(owner);
   const now = Date.now();
-  return db
-    .select()
-    .from(invites)
-    .orderBy(desc(invites.createdAt))
-    .all()
+  return (await db.select().from(invites).orderBy(desc(invites.createdAt)))
     .flatMap((row) => {
       const status = statusOf(row, now);
       // Only a row whose role is not member or guest is 'unknown'; createInvite never writes one.
@@ -95,24 +91,24 @@ export async function listInvites(owner: Viewer): Promise<InviteSummary[]> {
 /** Takes back an unused invite. Revoking one that is already revoked changes nothing. */
 export async function revokeInvite(owner: Viewer, id: string): Promise<void> {
   assertOwner(owner);
-  db.transaction((tx) => {
-    const row = tx.select().from(invites).where(eq(invites.id, id)).get();
+  await transaction(async (tx) => {
+    const [row] = await tx.select().from(invites).where(eq(invites.id, id));
     if (!row) throw new ValidationError('invite', 'inviteGone');
     if (row.usedAt !== null) throw new ValidationError('invite', 'inviteUsedCannotRevoke');
     if (row.revokedAt !== null) return;
-    tx.update(invites).set({ revokedAt: Date.now() }).where(eq(invites.id, id)).run();
+    await tx.update(invites).set({ revokedAt: Date.now() }).where(eq(invites.id, id));
   });
 }
 
 export async function inviteStatus(token: string): Promise<{ status: InviteStatus; role?: InviteRole }> {
-  const row = findByToken(token);
+  const row = await findByToken(token);
   const status = statusOf(row, Date.now());
   return status === 'valid' ? { status, role: row!.role as InviteRole } : { status };
 }
 
 /**
  * Creates the account an invite was made for. Race-safe: the invite is claimed (usedAt set) in one
- * synchronous transaction before the account is created, so of two people opening the same link
+ * transaction before the account is created, so of two people opening the same link
  * only one gets past the claim. If creating the account fails, the claim is released and the
  * invite works again. Bad input throws ValidationError before the invite is touched.
  */
@@ -120,7 +116,7 @@ export async function acceptInvite(
   token: string,
   input: { displayName: string; username: string; password: string },
 ): Promise<AcceptResult> {
-  const found = findByToken(token);
+  const found = await findByToken(token);
   const before = statusOf(found, Date.now());
   if (before !== 'valid') return { ok: false, reason: before };
   const invite = found!;
@@ -135,8 +131,8 @@ export async function acceptInvite(
   }
 
   const claimedAt = Date.now();
-  const refused = db.transaction((tx): Exclude<InviteStatus, 'valid'> | null => {
-    const claimed = tx
+  const refused = await transaction(async (tx): Promise<Exclude<InviteStatus, 'valid'> | null> => {
+    const claimed = await tx
       .update(invites)
       .set({ usedAt: claimedAt })
       .where(
@@ -147,10 +143,10 @@ export async function acceptInvite(
           gt(invites.expiresAt, claimedAt),
         ),
       )
-      .returning({ id: invites.id })
-      .all();
+      .returning({ id: invites.id });
     if (claimed.length === 1) return null;
-    const status = statusOf(tx.select().from(invites).where(eq(invites.id, invite.id)).get(), claimedAt);
+    const [row] = await tx.select().from(invites).where(eq(invites.id, invite.id));
+    const status = statusOf(row, claimedAt);
     return status === 'valid' ? 'unknown' : status;
   });
   if (refused) return { ok: false, reason: refused };
@@ -160,12 +156,12 @@ export async function acceptInvite(
     account = await createAccount({ ...input, role: invite.role as InviteRole });
   } catch (error) {
     // Release only the claim made here, so the invite can be used with, say, another username.
-    db.update(invites)
+    await db
+      .update(invites)
       .set({ usedAt: null })
-      .where(and(eq(invites.id, invite.id), eq(invites.usedAt, claimedAt), isNull(invites.usedBy)))
-      .run();
+      .where(and(eq(invites.id, invite.id), eq(invites.usedAt, claimedAt), isNull(invites.usedBy)));
     throw error;
   }
-  db.update(invites).set({ usedBy: account.id }).where(eq(invites.id, invite.id)).run();
+  await db.update(invites).set({ usedBy: account.id }).where(eq(invites.id, invite.id));
   return { ok: true };
 }

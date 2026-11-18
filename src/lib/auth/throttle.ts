@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, inArray, lt } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { transaction, type Tx } from '@/db/transaction';
 import { loginAttempts } from '@/db/schema';
 import { env } from '@/lib/env';
 import { socketAddress } from '@/lib/socket-address';
@@ -11,8 +12,6 @@ const MAX_FAILURES_PER_IP = 20;
 const usernameKey = (username: string) => `user:${username.trim().toLowerCase()}`;
 const ipKey = (ip: string) => `ip:${ip}`;
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
 export type LoginGate = { allowed: true } | { allowed: false; retryAfterSec: number };
 export type LoginAttempt =
   | { allowed: true; attemptIds: string[] }
@@ -22,14 +21,14 @@ export type LoginAttempt =
  * When the lock on this username or address lifts, or 0 when there is none. Failures count in a
  * rolling 15 minutes; a success never resets the count, so guessing between real sign-ins gains nothing.
  */
-function lockedUntil(tx: Tx | typeof db, username: string, ip: string, now: number): number {
+async function lockedUntil(tx: Tx | typeof db, username: string, ip: string, now: number): Promise<number> {
   let retryAt = 0;
   const rules: Array<[key: string, limit: number]> = [
     [usernameKey(username), MAX_FAILURES_PER_USERNAME],
     [ipKey(ip), MAX_FAILURES_PER_IP],
   ];
   for (const [key, limit] of rules) {
-    const failures = tx
+    const failures = await tx
       .select({ at: loginAttempts.at })
       .from(loginAttempts)
       .where(
@@ -39,8 +38,7 @@ function lockedUntil(tx: Tx | typeof db, username: string, ip: string, now: numb
           gt(loginAttempts.at, now - WINDOW_MS),
         ),
       )
-      .orderBy(asc(loginAttempts.at))
-      .all();
+      .orderBy(asc(loginAttempts.at));
     if (failures.length >= limit) {
       // The lock lifts when this failure leaves the window, leaving limit - 1 behind it.
       retryAt = Math.max(retryAt, failures[failures.length - limit].at + WINDOW_MS);
@@ -49,22 +47,21 @@ function lockedUntil(tx: Tx | typeof db, username: string, ip: string, now: numb
   return retryAt;
 }
 
-function insertAttempt(tx: Tx, username: string, ip: string, at: number, success: boolean): string[] {
-  const rows = tx
+async function insertAttempt(tx: Tx, username: string, ip: string, at: number, success: boolean): Promise<string[]> {
+  const rows = await tx
     .insert(loginAttempts)
     .values([
       { key: usernameKey(username), at, success },
       { key: ipKey(ip), at, success },
     ])
-    .returning({ id: loginAttempts.id })
-    .all();
-  tx.delete(loginAttempts).where(lt(loginAttempts.at, at - WINDOW_MS)).run();
+    .returning({ id: loginAttempts.id });
+  await tx.delete(loginAttempts).where(lt(loginAttempts.at, at - WINDOW_MS));
   return rows.map((r) => r.id);
 }
 
 export async function checkLoginAllowed(username: string, ip: string): Promise<LoginGate> {
   const now = Date.now();
-  const retryAt = lockedUntil(db, username, ip, now);
+  const retryAt = await lockedUntil(db, username, ip, now);
   if (retryAt === 0) return { allowed: true };
   return { allowed: false, retryAfterSec: Math.ceil((retryAt - now) / 1000) };
 }
@@ -76,21 +73,21 @@ export async function checkLoginAllowed(username: string, ip: string): Promise<L
  */
 export async function beginLoginAttempt(username: string, ip: string): Promise<LoginAttempt> {
   const now = Date.now();
-  return db.transaction((tx): LoginAttempt => {
-    const retryAt = lockedUntil(tx, username, ip, now);
+  return transaction(async (tx): Promise<LoginAttempt> => {
+    const retryAt = await lockedUntil(tx, username, ip, now);
     if (retryAt !== 0) return { allowed: false, retryAfterSec: Math.ceil((retryAt - now) / 1000) };
-    return { allowed: true, attemptIds: insertAttempt(tx, username, ip, now, false) };
+    return { allowed: true, attemptIds: await insertAttempt(tx, username, ip, now, false) };
   });
 }
 
 export async function markLoginSucceeded(attemptIds: string[]): Promise<void> {
   if (attemptIds.length === 0) return;
-  db.update(loginAttempts).set({ success: true }).where(inArray(loginAttempts.id, attemptIds)).run();
+  await db.update(loginAttempts).set({ success: true }).where(inArray(loginAttempts.id, attemptIds));
 }
 
 export async function recordLoginAttempt(username: string, ip: string, success: boolean): Promise<void> {
-  db.transaction((tx) => {
-    insertAttempt(tx, username, ip, Date.now(), success);
+  await transaction(async (tx) => {
+    await insertAttempt(tx, username, ip, Date.now(), success);
   });
 }
 

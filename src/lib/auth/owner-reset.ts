@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
+import { transaction, type Tx } from '@/db/transaction';
 import { account, session, settings, user } from '@/db/schema';
 import { env } from '@/lib/env';
 import { ValidationError } from '@/lib/errors';
@@ -26,32 +27,32 @@ export async function resetOwnerPassword(token: string, newPassword: string): Pr
   const given = sha256(token);
   if (!timingSafeEqual(given, sha256(expected))) return 'invalid';
   const usedValue = JSON.stringify(given.toString('hex'));
-  const isUsed = () =>
-    db.select({ value: settings.value }).from(settings).where(eq(settings.key, USED_TOKEN_KEY)).get()?.value ===
+  const isUsed = async (q: Tx | typeof db) =>
+    (await q.select({ value: settings.value }).from(settings).where(eq(settings.key, USED_TOKEN_KEY)))[0]?.value ===
     usedValue;
-  if (isUsed()) return 'used';
+  if (await isUsed(db)) return 'used';
 
   const problem = passwordError(newPassword);
   if (problem) throw new ValidationError('password', problem);
 
-  const owner = db.select({ id: user.id }).from(user).where(eq(user.role, 'owner')).get();
+  const [owner] = await db.select({ id: user.id }).from(user).where(eq(user.role, 'owner'));
   if (!owner) throw new Error('There is no owner account to reset.');
   const passwordHash = await (await getAuth().$context).password.hash(newPassword);
 
-  // One synchronous transaction, so two requests with the same token cannot both succeed.
+  // One transaction under the app's write lock, so two requests with the same token cannot both succeed.
   // Sessions live only in the database (no secondary storage), so deleting the rows signs the owner out.
-  return db.transaction((tx) => {
-    if (isUsed()) return 'used';
-    tx.update(account)
+  return transaction(async (tx): Promise<OwnerResetResult> => {
+    if (await isUsed(tx)) return 'used';
+    await tx
+      .update(account)
       .set({ password: passwordHash })
-      .where(and(eq(account.userId, owner.id), eq(account.providerId, 'credential')))
-      .run();
-    tx.update(user).set({ mustChangePassword: false }).where(eq(user.id, owner.id)).run();
-    tx.insert(settings)
+      .where(and(eq(account.userId, owner.id), eq(account.providerId, 'credential')));
+    await tx.update(user).set({ mustChangePassword: false }).where(eq(user.id, owner.id));
+    await tx
+      .insert(settings)
       .values({ key: USED_TOKEN_KEY, value: usedValue })
-      .onConflictDoUpdate({ target: settings.key, set: { value: usedValue } })
-      .run();
-    tx.delete(session).where(eq(session.userId, owner.id)).run();
+      .onConflictDoUpdate({ target: settings.key, set: { value: usedValue } });
+    await tx.delete(session).where(eq(session.userId, owner.id));
     return 'ok';
   });
 }

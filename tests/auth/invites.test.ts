@@ -39,17 +39,17 @@ describe('createInvite', () => {
   it('returns a long random token and stores only its hash', async () => {
     const { id, token } = await createInvite(owner, 'guest');
     expect(token).toMatch(/^[A-Za-z0-9_-]{43,}$/);
-    const row = db.select().from(invites).where(eq(invites.id, id)).get();
+    const row = (await db.select().from(invites).where(eq(invites.id, id)))[0];
     expect(row).toMatchObject({ role: 'guest', createdBy: owner.id, usedAt: null, revokedAt: null });
     expect(row?.tokenHash).not.toBe(token);
-    expect(JSON.stringify(db.select().from(invites).all())).not.toContain(token);
+    expect(JSON.stringify(await db.select().from(invites))).not.toContain(token);
   });
 
   it('expires 7 days after it is created', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-11-12T10:00:00Z'));
     const { id } = await createInvite(owner, 'member');
-    const row = db.select().from(invites).where(eq(invites.id, id)).get();
+    const row = (await db.select().from(invites).where(eq(invites.id, id)))[0];
     expect(row?.expiresAt).toBe(Date.parse('2026-11-19T10:00:00Z'));
   });
 
@@ -62,7 +62,7 @@ describe('createInvite', () => {
   it('is for the owner only', async () => {
     await expect(createInvite(member, 'guest')).rejects.toThrow(ForbiddenError);
     await expect(createInvite(guest, 'guest')).rejects.toThrow(ForbiddenError);
-    expect(db.select().from(invites).all()).toHaveLength(0);
+    expect(await db.select().from(invites)).toHaveLength(0);
   });
 
   it('only invites members and guests', async () => {
@@ -111,9 +111,9 @@ describe('acceptInvite', () => {
     const { id, token } = await createInvite(owner, 'guest');
     expect(await acceptInvite(token, { ...newcomer, displayName: '  Aina  ' })).toEqual({ ok: true });
 
-    const created = db.select().from(user).where(eq(user.username, 'aina')).get();
+    const created = (await db.select().from(user).where(eq(user.username, 'aina')))[0];
     expect(created).toMatchObject({ name: 'Aina', role: 'guest', mustChangePassword: false });
-    const row = db.select().from(invites).where(eq(invites.id, id)).get();
+    const row = (await db.select().from(invites).where(eq(invites.id, id)))[0];
     expect(row?.usedBy).toBe(created?.id);
     expect(row?.usedAt).toEqual(expect.any(Number));
     expect(await signIn('aina', 'password1', '1.1.1.1')).toEqual({ ok: true });
@@ -124,7 +124,7 @@ describe('acceptInvite', () => {
     expect(await acceptInvite(token, newcomer)).toEqual({ ok: true });
     expect(await acceptInvite(token, { ...newcomer, username: 'other' })).toEqual({ ok: false, reason: 'used' });
     expect(await inviteStatus(token)).toEqual({ status: 'used' });
-    expect(db.select().from(user).where(eq(user.username, 'other')).get()).toBeUndefined();
+    expect((await db.select().from(user).where(eq(user.username, 'other')))[0]).toBeUndefined();
   });
 
   // Review Focus 5: two people open the same link.
@@ -138,7 +138,7 @@ describe('acceptInvite', () => {
     expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
     expect([a, b]).toContainEqual({ ok: false, reason: 'used' });
     expect((await inviteStatus(token)).status).toBe('used');
-    const joined = db.select({ username: user.username }).from(user).all().map((u) => u.username);
+    const joined = (await db.select({ username: user.username }).from(user)).map((u) => u.username);
     expect(joined.filter((u) => u === 'aaa' || u === 'bbb')).toHaveLength(1);
   });
 
@@ -148,7 +148,7 @@ describe('acceptInvite', () => {
     const { token } = await createInvite(owner, 'guest');
     vi.setSystemTime(new Date('2026-11-19T10:00:01Z'));
     expect(await acceptInvite(token, newcomer)).toEqual({ ok: false, reason: 'expired' });
-    expect(db.select().from(user).where(eq(user.username, 'aina')).get()).toBeUndefined();
+    expect((await db.select().from(user).where(eq(user.username, 'aina')))[0]).toBeUndefined();
   });
 
   it('refuses a revoked invite and an unknown token', async () => {
@@ -156,7 +156,7 @@ describe('acceptInvite', () => {
     await revokeInvite(owner, id);
     expect(await acceptInvite(token, newcomer)).toEqual({ ok: false, reason: 'revoked' });
     expect(await acceptInvite('made-up-token', newcomer)).toEqual({ ok: false, reason: 'unknown' });
-    expect(db.select().from(user).where(eq(user.username, 'aina')).get()).toBeUndefined();
+    expect((await db.select().from(user).where(eq(user.username, 'aina')))[0]).toBeUndefined();
   });
 
   it('keeps the invite usable when the username is taken', async () => {

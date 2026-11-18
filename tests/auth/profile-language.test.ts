@@ -17,17 +17,17 @@ beforeEach(async () => {
   member = { id: m.id, role: 'member', displayName: 'Siti' };
 });
 
-const saved = () => db.select({ locale: user.locale }).from(user).where(eq(user.id, member.id)).get()?.locale;
+const saved = async () => (await db.select({ locale: user.locale }).from(user).where(eq(user.id, member.id)))[0]?.locale;
 
 describe('setLocale', () => {
   it('saves the chosen language on the account', async () => {
     await setLocale(member, 'ms');
-    expect(saved()).toBe('ms');
+    expect(await saved()).toBe('ms');
   });
 
   it('refuses a language the app does not have and saves nothing', async () => {
     await expect(setLocale(member, 'xx')).rejects.toThrow(ValidationError);
-    expect(saved()).toBeNull();
+    expect(await saved()).toBeNull();
   });
 
   it('is part of the session state, null until chosen', async () => {

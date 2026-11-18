@@ -13,7 +13,7 @@ function createAuth() {
     secret,
     baseURL: appUrl,
     database: drizzleAdapter(db, {
-      provider: 'sqlite',
+      provider: 'pg',
       schema: { user, session, account, verification },
     }),
     emailAndPassword: {
@@ -41,11 +41,10 @@ function createAuth() {
         create: {
           // A removed person cannot start a session, whichever endpoint is used.
           async before(newSession) {
-            const row = db
+            const [row] = await db
               .select({ removedAt: user.removedAt })
               .from(user)
-              .where(eq(user.id, newSession.userId))
-              .get();
+              .where(eq(user.id, newSession.userId));
             if (!row || row.removedAt) return false;
           },
         },
