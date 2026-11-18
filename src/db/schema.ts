@@ -1,15 +1,19 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
+  boolean,
+  doublePrecision,
   index,
   integer,
+  pgTable,
   primaryKey,
-  real,
-  sqliteTable,
   text,
+  timestamp,
   uniqueIndex,
-} from 'drizzle-orm/sqlite-core';
+} from 'drizzle-orm/pg-core';
 
-// IDs are text UUIDs; timestamps are integer milliseconds; money is integer sen.
+// IDs are text UUIDs; timestamps in app tables are bigint milliseconds, read as JS numbers; money is
+// integer sen.
 // Columns in app tables that point at users (createdBy, usedBy, uploadedBy, userId) are plain
 // text with no foreign key. People are never deleted: removal sets user.removedAt.
 
@@ -18,43 +22,46 @@ const id = () =>
     .primaryKey()
     .$defaultFn(() => crypto.randomUUID());
 
+/** Milliseconds since 1970. They do not fit in a 32-bit integer, hence bigint. */
+const ms = (name: string) => bigint(name, { mode: 'number' });
+
 const createdAt = () =>
-  integer('created_at')
+  ms('created_at')
     .notNull()
     .$defaultFn(() => Date.now());
 
-export const invites = sqliteTable('invites', {
+export const invites = pgTable('invites', {
   id: id(),
   tokenHash: text('token_hash').notNull().unique(),
   role: text('role').notNull(),
   createdBy: text('created_by').notNull(),
   createdAt: createdAt(),
-  expiresAt: integer('expires_at').notNull(),
-  usedAt: integer('used_at'),
+  expiresAt: ms('expires_at').notNull(),
+  usedAt: ms('used_at'),
   usedBy: text('used_by'),
-  revokedAt: integer('revoked_at'),
+  revokedAt: ms('revoked_at'),
 });
 
-export const loginAttempts = sqliteTable(
+export const loginAttempts = pgTable(
   'login_attempts',
   {
     id: id(),
     key: text('key').notNull(),
-    at: integer('at').notNull(),
-    success: integer('success', { mode: 'boolean' }).notNull(),
+    at: ms('at').notNull(),
+    success: boolean('success').notNull(),
   },
   (t) => [index('login_attempts_key_at_idx').on(t.key, t.at)],
 );
 
-export const budgets = sqliteTable('budgets', {
+export const budgets = pgTable('budgets', {
   id: id(),
   name: text('name').notNull(),
   thresholdPct: integer('threshold_pct').notNull(),
-  archivedAt: integer('archived_at'),
+  archivedAt: ms('archived_at'),
   createdAt: createdAt(),
 });
 
-export const budgetAllocations = sqliteTable(
+export const budgetAllocations = pgTable(
   'budget_allocations',
   {
     budgetId: text('budget_id')
@@ -66,12 +73,12 @@ export const budgetAllocations = sqliteTable(
   (t) => [primaryKey({ columns: [t.budgetId, t.fromMonth] })],
 );
 
-export const transactions = sqliteTable(
+export const transactions = pgTable(
   'transactions',
   {
     id: id(),
     merchant: text('merchant').notNull(),
-    occurredAt: integer('occurred_at').notNull(),
+    occurredAt: ms('occurred_at').notNull(),
     receiptNumber: text('receipt_number'),
     totalSen: integer('total_sen').notNull(),
     paymentMethod: text('payment_method').notNull(),
@@ -80,7 +87,7 @@ export const transactions = sqliteTable(
     note: text('note'),
     createdBy: text('created_by').notNull(),
     createdAt: createdAt(),
-    updatedAt: integer('updated_at')
+    updatedAt: ms('updated_at')
       .notNull()
       .$defaultFn(() => Date.now()),
   },
@@ -90,7 +97,7 @@ export const transactions = sqliteTable(
   ],
 );
 
-export const transactionItems = sqliteTable(
+export const transactionItems = pgTable(
   'transaction_items',
   {
     id: id(),
@@ -99,14 +106,14 @@ export const transactionItems = sqliteTable(
       .references(() => transactions.id, { onDelete: 'cascade' }),
     position: integer('position').notNull(),
     name: text('name').notNull(),
-    quantity: real('quantity').notNull(),
+    quantity: doublePrecision('quantity').notNull(),
     unitPriceSen: integer('unit_price_sen').notNull(),
     lineTotalSen: integer('line_total_sen').notNull(),
   },
   (t) => [index('transaction_items_transaction_id_idx').on(t.transactionId)],
 );
 
-export const receiptUploads = sqliteTable('receipt_uploads', {
+export const receiptUploads = pgTable('receipt_uploads', {
   id: id(),
   path: text('path').notNull(),
   uploadedBy: text('uploaded_by').notNull(),
@@ -117,7 +124,7 @@ export const receiptUploads = sqliteTable('receipt_uploads', {
   }),
 });
 
-export const notifications = sqliteTable(
+export const notifications = pgTable(
   'notifications',
   {
     id: id(),
@@ -131,19 +138,19 @@ export const notifications = sqliteTable(
   (t) => [uniqueIndex('notifications_budget_month_level_uq').on(t.budgetId, t.month, t.level)],
 );
 
-export const notificationReads = sqliteTable(
+export const notificationReads = pgTable(
   'notification_reads',
   {
     notificationId: text('notification_id')
       .notNull()
       .references(() => notifications.id, { onDelete: 'cascade' }),
     userId: text('user_id').notNull(),
-    readAt: integer('read_at').notNull(),
+    readAt: ms('read_at').notNull(),
   },
   (t) => [primaryKey({ columns: [t.notificationId, t.userId] })],
 );
 
-export const debts = sqliteTable('debts', {
+export const debts = pgTable('debts', {
   id: id(),
   personName: text('person_name').notNull(),
   amountSen: integer('amount_sen').notNull(),
@@ -153,7 +160,7 @@ export const debts = sqliteTable('debts', {
   createdAt: createdAt(),
 });
 
-export const debtPayments = sqliteTable(
+export const debtPayments = pgTable(
   'debt_payments',
   {
     id: id(),
@@ -166,10 +173,12 @@ export const debtPayments = sqliteTable(
   (t) => [index('debt_payments_debt_id_idx').on(t.debtId)],
 );
 
-export const chatMessages = sqliteTable(
+export const chatMessages = pgTable(
   'chat_messages',
   {
     id: id(),
+    // Insert order: breaks a tie between a question and its answer saved in the same millisecond.
+    seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity(),
     userId: text('user_id').notNull(),
     role: text('role', { enum: ['user', 'assistant'] }).notNull(),
     content: text('content').notNull(),
@@ -178,7 +187,7 @@ export const chatMessages = sqliteTable(
   (t) => [index('chat_messages_user_created_idx').on(t.userId, t.createdAt)],
 );
 
-export const aiUsage = sqliteTable(
+export const aiUsage = pgTable(
   'ai_usage',
   {
     id: id(),
@@ -193,17 +202,17 @@ export const aiUsage = sqliteTable(
   (t) => [index('ai_usage_user_day_idx').on(t.userId, t.day)],
 );
 
-export const settings = sqliteTable('settings', {
+export const settings = pgTable('settings', {
   key: text('key').primaryKey(),
   value: text('value').notNull(), // JSON text
 });
 
-// Better Auth tables, as its Drizzle schema generator emits them for SQLite (better-auth 1.7),
-// plus the app's own user columns. Better Auth stores dates as timestamp_ms Date values.
+// Better Auth tables, as its Drizzle schema generator emits them for PostgreSQL (better-auth 1.7),
+// plus the app's own user columns. Better Auth reads and writes these dates as Date values.
 
-const authNow = sql`(cast(unixepoch('subsecond') * 1000 as integer))`;
+const authDate = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
-export const user = sqliteTable(
+export const user = pgTable(
   'user',
   {
     id: text('id').primaryKey(),
@@ -211,19 +220,19 @@ export const user = sqliteTable(
     name: text('name').notNull(),
     // An internal placeholder (`<uuid>@users.invalid`): Better Auth requires one. Never shown.
     email: text('email').notNull().unique(),
-    emailVerified: integer('email_verified', { mode: 'boolean' }).default(false).notNull(),
+    emailVerified: boolean('email_verified').default(false).notNull(),
     image: text('image'),
-    createdAt: integer('created_at', { mode: 'timestamp_ms' }).default(authNow).notNull(),
-    updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
-      .default(authNow)
+    createdAt: authDate('created_at').defaultNow().notNull(),
+    updatedAt: authDate('updated_at')
+      .defaultNow()
       .$onUpdate(() => new Date())
       .notNull(),
     // Stored lower-cased.
     username: text('username').unique(),
     role: text('role', { enum: ['owner', 'member', 'guest'] }).notNull(),
-    mustChangePassword: integer('must_change_password', { mode: 'boolean' }).default(false).notNull(),
+    mustChangePassword: boolean('must_change_password').default(false).notNull(),
     // Set when the owner removes the person; their past transactions stay.
-    removedAt: integer('removed_at', { mode: 'timestamp_ms' }),
+    removedAt: authDate('removed_at'),
     // 'en' or 'ms' once the person picks a language in Profile; null follows the browser.
     locale: text('locale', { enum: ['en', 'ms'] }),
   },
@@ -231,14 +240,14 @@ export const user = sqliteTable(
   (t) => [uniqueIndex('user_single_owner_uq').on(t.role).where(sql`role = 'owner'`)],
 );
 
-export const session = sqliteTable(
+export const session = pgTable(
   'session',
   {
     id: text('id').primaryKey(),
-    expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+    expiresAt: authDate('expires_at').notNull(),
     token: text('token').notNull().unique(),
-    createdAt: integer('created_at', { mode: 'timestamp_ms' }).default(authNow).notNull(),
-    updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
+    createdAt: authDate('created_at').defaultNow().notNull(),
+    updatedAt: authDate('updated_at')
       .$onUpdate(() => new Date())
       .notNull(),
     ipAddress: text('ip_address'),
@@ -250,7 +259,7 @@ export const session = sqliteTable(
   (t) => [index('session_userId_idx').on(t.userId)],
 );
 
-export const account = sqliteTable(
+export const account = pgTable(
   'account',
   {
     id: text('id').primaryKey(),
@@ -262,29 +271,29 @@ export const account = sqliteTable(
     accessToken: text('access_token'),
     refreshToken: text('refresh_token'),
     idToken: text('id_token'),
-    accessTokenExpiresAt: integer('access_token_expires_at', { mode: 'timestamp_ms' }),
-    refreshTokenExpiresAt: integer('refresh_token_expires_at', { mode: 'timestamp_ms' }),
+    accessTokenExpiresAt: authDate('access_token_expires_at'),
+    refreshTokenExpiresAt: authDate('refresh_token_expires_at'),
     scope: text('scope'),
     // Scrypt hash written by Better Auth; null for non-password accounts.
     password: text('password'),
-    createdAt: integer('created_at', { mode: 'timestamp_ms' }).default(authNow).notNull(),
-    updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
+    createdAt: authDate('created_at').defaultNow().notNull(),
+    updatedAt: authDate('updated_at')
       .$onUpdate(() => new Date())
       .notNull(),
   },
   (t) => [index('account_userId_idx').on(t.userId)],
 );
 
-export const verification = sqliteTable(
+export const verification = pgTable(
   'verification',
   {
     id: text('id').primaryKey(),
     identifier: text('identifier').notNull(),
     value: text('value').notNull(),
-    expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
-    createdAt: integer('created_at', { mode: 'timestamp_ms' }).default(authNow).notNull(),
-    updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
-      .default(authNow)
+    expiresAt: authDate('expires_at').notNull(),
+    createdAt: authDate('created_at').defaultNow().notNull(),
+    updatedAt: authDate('updated_at')
+      .defaultNow()
       .$onUpdate(() => new Date())
       .notNull(),
   },

@@ -3,12 +3,12 @@ export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     const { mkdirSync } = await import('node:fs');
     const { recordSocketAddresses } = await import('@/lib/socket-address');
-    const { runMigrations } = await import('@/db/migrate');
+    const { runMigrations } = await import('@/db/client');
     const { env } = await import('@/lib/env');
 
     recordSocketAddresses();
     // A fresh install or an update needs no manual database step.
-    runMigrations();
+    await runMigrations();
     mkdirSync(env.UPLOADS_DIR, { recursive: true });
   }
 }

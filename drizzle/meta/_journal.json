@@ -1,26 +1,12 @@
 {
   "version": "7",
-  "dialect": "sqlite",
+  "dialect": "postgresql",
   "entries": [
     {
       "idx": 0,
-      "version": "6",
-      "when": 1794469955021,
-      "tag": "0000_sticky_sphinx",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "6",
-      "when": 1794472916319,
-      "tag": "0001_high_slapstick",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "6",
-      "when": 1794907648243,
-      "tag": "0002_natural_albert_cleary",
+      "version": "7",
+      "when": 1795011054832,
+      "tag": "0000_condemned_jetstream",
       "breakpoints": true
     }
   ]

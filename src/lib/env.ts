@@ -9,7 +9,8 @@ const withDefault = (fallback: string) =>
   z.preprocess((v) => (v === '' ? undefined : v), z.string().default(fallback));
 
 const schema = z.object({
-  DATABASE_PATH: withDefault('./data/app.db'),
+  // postgres://user:password@host:5432/database; required once the app touches the database.
+  DATABASE_URL: optional,
   UPLOADS_DIR: withDefault('./data/uploads'),
   BETTER_AUTH_SECRET: optional,
   APP_URL: optional,

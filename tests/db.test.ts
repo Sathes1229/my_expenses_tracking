@@ -1,11 +1,8 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { getTableName, isTable } from 'drizzle-orm';
+import { getTableName, isTable, sql } from 'drizzle-orm';
 import * as schema from '@/db/schema';
-import { db } from '@/db/client';
-import { runMigrations } from '@/db/migrate';
+import { db, runMigrations } from '@/db/client';
+import { transaction } from '@/db/transaction';
 import { resetDb } from './helpers/db';
 
 const expectedTables = [
@@ -15,14 +12,20 @@ const expectedTables = [
   'user', 'session', 'account', 'verification',
 ];
 
+async function rows<T>(query: ReturnType<typeof sql>): Promise<T[]> {
+  return (await db.execute(query)).rows as T[];
+}
+
+const ownerRow = (id: string) => ({ id, name: id, email: `${id}@users.invalid`, role: 'owner' as const });
+
 describe('database', () => {
-  it('creates every table and tolerates running migrations twice', () => {
-    expect(() => runMigrations()).not.toThrow();
-    expect(() => runMigrations()).not.toThrow();
-    const rows = db.$client
-      .prepare("select name from sqlite_master where type = 'table'")
-      .all() as { name: string }[];
-    const names = rows.map((r) => r.name);
+  it('creates every table and tolerates running migrations twice', async () => {
+    await runMigrations();
+    await runMigrations();
+    const tables = await rows<{ table_name: string }>(
+      sql`select table_name from information_schema.tables where table_schema = 'public'`,
+    );
+    const names = tables.map((r) => r.table_name);
     for (const t of expectedTables) expect(names).toContain(t);
   });
 
@@ -36,27 +39,82 @@ describe('database', () => {
     await resetDb();
     expect(await db.select().from(schema.settings)).toEqual([]);
   });
+
+  it('returns milliseconds, counts and sums as numbers, not strings', async () => {
+    await resetDb();
+    const occurredAt = 1_763_452_800_000;
+    const base = { merchant: 'Shop', occurredAt, paymentMethod: 'cash', createdBy: 'u1' };
+    await db.insert(schema.transactions).values([
+      { ...base, totalSen: 1500 },
+      { ...base, totalSen: 200 },
+    ]);
+    const [row] = await db
+      .select({
+        n: sql<number>`count(*)`,
+        total: sql<number>`sum(${schema.transactions.totalSen})`,
+        latest: sql<number>`max(${schema.transactions.occurredAt})`,
+      })
+      .from(schema.transactions);
+    expect(row).toEqual({ n: 2, total: 1700, latest: occurredAt });
+    const [stored] = await db.select({ occurredAt: schema.transactions.occurredAt }).from(schema.transactions).limit(1);
+    expect(stored.occurredAt).toBe(occurredAt);
+  });
+
+  it('refuses a second owner', async () => {
+    await resetDb();
+    await db.insert(schema.user).values(ownerRow('first'));
+    await expect(db.insert(schema.user).values(ownerRow('second'))).rejects.toThrow();
+  });
+
+  it('sorts text by code point, as SQLite did', async () => {
+    const [row] = await rows<{ upperFirst: boolean }>(sql`select 'B' < 'a' as "upperFirst"`);
+    expect(row.upperFirst).toBe(true);
+  });
+});
+
+describe('transaction', () => {
+  it('holds the app write lock while it runs', async () => {
+    const held = await transaction(async (tx) => {
+      const result = await tx.execute(sql`select count(*) as n from pg_locks where locktype = 'advisory' and granted`);
+      return (result.rows[0] as { n: number }).n;
+    });
+    expect(held).toBe(1);
+  });
+
+  it('runs overlapping transactions one after the other', async () => {
+    await resetDb();
+    // Each one inserts only if the table is empty; run side by side, exactly one may win.
+    const claim = (value: string) =>
+      transaction(async (tx) => {
+        const existing = await tx.select().from(schema.settings);
+        if (existing.length === 0) await tx.insert(schema.settings).values({ key: 'claim', value });
+      });
+    await Promise.all([claim('"a"'), claim('"b"')]);
+    expect(await db.select().from(schema.settings)).toHaveLength(1);
+  });
+
+  it('rolls back everything when the callback throws', async () => {
+    await resetDb();
+    await expect(
+      transaction(async (tx) => {
+        await tx.insert(schema.settings).values({ key: 'k', value: '1' });
+        throw new Error('stop');
+      }),
+    ).rejects.toThrow('stop');
+    expect(await db.select().from(schema.settings)).toEqual([]);
+  });
 });
 
 describe('opening the database', () => {
-  it('creates no folder or file on import, only on first use', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'my-expenses-lazy-'));
-    const path = join(dir, 'nested', 'app.db');
-    const previous = process.env.DATABASE_PATH;
-    process.env.DATABASE_PATH = path;
+  it('connects on first use only, and names DATABASE_URL when it is missing', async () => {
+    const previous = process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL;
     vi.resetModules();
-    let fresh: typeof db | undefined;
     try {
-      fresh = (await import('@/db/client')).db;
-      expect(existsSync(join(dir, 'nested'))).toBe(false);
-
-      expect(fresh.$client.pragma('journal_mode', { simple: true })).toBe('wal');
-      expect(fresh.$client.pragma('foreign_keys', { simple: true })).toBe(1);
-      expect(existsSync(path)).toBe(true);
+      const real = await vi.importActual<typeof import('@/db/client')>('@/db/client');
+      expect(() => real.db.select()).toThrow(/DATABASE_URL/);
     } finally {
-      if (existsSync(path)) fresh?.$client.close();
-      process.env.DATABASE_PATH = previous;
-      rmSync(dir, { recursive: true, force: true });
+      if (previous !== undefined) process.env.DATABASE_URL = previous;
     }
   });
 });
