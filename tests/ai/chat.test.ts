@@ -129,8 +129,8 @@ function estimateFor(model: MockLanguageModelV4) {
   return { inputTokens: Math.ceil(chars / 3), outputTokens: MAX_OUTPUT_TOKENS };
 }
 
-const messagesOf = (userId: string) => db.select().from(chatMessages).where(eq(chatMessages.userId, userId)).all();
-const usageRows = () => db.select().from(aiUsage).all();
+const messagesOf = async (userId: string) => await db.select().from(chatMessages).where(eq(chatMessages.userId, userId));
+const usageRows = async () => await db.select().from(aiUsage);
 
 beforeEach(async () => {
   await resetDb();
@@ -175,19 +175,19 @@ describe('POST /api/chat, refusals', () => {
   it('refuses someone who must first replace a temporary password (403), as the pages do', async () => {
     await setChatModel(owner, chatModel);
     const session = await sessionHeaders('siti', 'password1');
-    db.update(user).set({ mustChangePassword: true }).where(eq(user.id, member.id)).run();
+    await db.update(user).set({ mustChangePassword: true }).where(eq(user.id, member.id));
     const res = await POST(ask(session, { message: 'How am I doing?' }));
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: 'must_change_password' });
     expect(languageModel).not.toHaveBeenCalled();
-    expect(usageRows()).toHaveLength(0);
+    expect(await usageRows()).toHaveLength(0);
   });
 
   it('answers 409 not_configured while no chat model is chosen, and saves nothing', async () => {
     const res = await POST(ask(await sessionHeaders('siti', 'password1'), { message: 'How am I doing?' }));
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: 'not_configured' });
-    expect(messagesOf(member.id)).toHaveLength(0);
+    expect(await messagesOf(member.id)).toHaveLength(0);
     expect(languageModel).not.toHaveBeenCalled();
   });
 
@@ -201,8 +201,8 @@ describe('POST /api/chat, refusals', () => {
       expect(res.status).toBe(429);
       expect(await res.json()).toEqual({ error: 'budget_used' });
     }
-    expect(db.select().from(chatMessages).all()).toHaveLength(0);
-    expect(usageRows()).toHaveLength(1);
+    expect(await db.select().from(chatMessages)).toHaveLength(0);
+    expect(await usageRows()).toHaveLength(1);
     expect(languageModel).not.toHaveBeenCalled();
   });
 });
@@ -220,11 +220,11 @@ describe('POST /api/chat, answers', () => {
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(await res.text()).toBe('You have RM 760.00 left.');
 
-    expect(messagesOf(member.id).map((m) => [m.role, m.content])).toEqual([
+    expect((await messagesOf(member.id)).map((m) => [m.role, m.content])).toEqual([
       ['user', 'How am I doing?'],
       ['assistant', 'You have RM 760.00 left.'],
     ]);
-    expect(usageRows()).toEqual([
+    expect(await usageRows()).toEqual([
       expect.objectContaining({
         userId: member.id,
         model: chatModel,
@@ -241,7 +241,7 @@ describe('POST /api/chat, answers', () => {
     const res = await POST(ask(await sessionHeaders('siti', 'password1'), { message: 'How am I doing?' }, { sized: false }));
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('Fine.');
-    expect(messagesOf(member.id).map((m) => m.content)).toEqual(['How am I doing?', 'Fine.']);
+    expect((await messagesOf(member.id)).map((m) => m.content)).toEqual(['How am I doing?', 'Fine.']);
   });
 
   it('sends the rules, the viewer’s own context and a capped answer length', async () => {
@@ -281,11 +281,10 @@ describe('POST /api/chat, answers', () => {
   it('sends only the last HISTORY_MESSAGES messages of this person, oldest first', async () => {
     const base = Date.now() - 60 * 60 * 1000;
     for (let i = 0; i < 30; i++) {
-      db.insert(chatMessages)
-        .values({ userId: member.id, role: i % 2 === 0 ? 'user' : 'assistant', content: `old ${i}`, createdAt: base + i * 1000 })
-        .run();
+      await db.insert(chatMessages)
+        .values({ userId: member.id, role: i % 2 === 0 ? 'user' : 'assistant', content: `old ${i}`, createdAt: base + i * 1000 });
     }
-    db.insert(chatMessages).values({ userId: guest.id, role: 'user', content: 'not yours', createdAt: base }).run();
+    await db.insert(chatMessages).values({ userId: guest.id, role: 'user', content: 'not yours', createdAt: base });
     const model = answering(['Ok.']);
     vi.mocked(languageModel).mockReturnValue(model);
     await (await POST(ask(await sessionHeaders('siti', 'password1'), { message: 'And now?' }))).text();
@@ -309,8 +308,8 @@ describe('POST /api/chat, answers', () => {
     } finally {
       quiet.mockRestore();
     }
-    expect(messagesOf(member.id)).toHaveLength(0);
-    expect(usageRows()).toHaveLength(0);
+    expect(await messagesOf(member.id)).toHaveLength(0);
+    expect(await usageRows()).toHaveLength(0);
   });
 
   it('logs a refused key by error name and status, never the provider text that quotes the key', async () => {
@@ -341,12 +340,12 @@ describe('POST /api/chat, answers', () => {
       const res = await POST(ask(await sessionHeaders('siti', 'password1'), { message: 'How am I doing?' }));
       expect(res.status).toBe(200);
       await expect(res.text()).rejects.toThrow();
-      await vi.waitFor(() => expect(usageRows()).toHaveLength(1));
+      await vi.waitFor(async () => expect(await usageRows()).toHaveLength(1));
     } finally {
       quiet.mockRestore();
     }
-    expect(messagesOf(member.id)).toHaveLength(0);
-    expect(usageRows()).toEqual([expect.objectContaining({ userId: member.id, model: chatModel, ...estimateFor(model) })]);
+    expect(await messagesOf(member.id)).toHaveLength(0);
+    expect(await usageRows()).toEqual([expect.objectContaining({ userId: member.id, model: chatModel, ...estimateFor(model) })]);
   });
 
   it('counts an estimate, and saves no messages, when the person leaves before the answer is complete', async () => {
@@ -356,14 +355,14 @@ describe('POST /api/chat, answers', () => {
     const reader = res.body!.getReader();
     await reader.read();
     await reader.cancel();
-    await vi.waitFor(() => expect(usageRows()).toHaveLength(1));
+    await vi.waitFor(async () => expect(await usageRows()).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 200)); // the rest of the answer would have arrived by now
-    expect(messagesOf(member.id)).toHaveLength(0);
-    const [row] = usageRows();
+    expect(await messagesOf(member.id)).toHaveLength(0);
+    const [row] = await usageRows();
     expect(row).toMatchObject({ userId: member.id, model: chatModel, ...estimateFor(model) });
     expect(row.costMicroUsd).toBe(costMicroUsd(chatModel, row.inputTokens, row.outputTokens));
     expect(row.costMicroUsd).toBeGreaterThan(0);
-    expect(usageRows()).toHaveLength(1);
+    expect(await usageRows()).toHaveLength(1);
   });
 
   it('counts an estimate, and saves no messages, when the person leaves before the first word', async () => {
@@ -375,9 +374,9 @@ describe('POST /api/chat, answers', () => {
     leaving.abort();
     const res = await asking;
     expect(res.status).toBe(502); // nobody is left to read it
-    await vi.waitFor(() => expect(usageRows()).toHaveLength(1));
-    expect(usageRows()).toEqual([expect.objectContaining({ userId: member.id, model: chatModel, ...estimateFor(model) })]);
-    expect(messagesOf(member.id)).toHaveLength(0);
+    await vi.waitFor(async () => expect(await usageRows()).toHaveLength(1));
+    expect(await usageRows()).toEqual([expect.objectContaining({ userId: member.id, model: chatModel, ...estimateFor(model) })]);
+    expect(await messagesOf(member.id)).toHaveLength(0);
   });
 
   it('counts an estimate, and saves no messages, when the answer times out before the first word', async () => {
@@ -387,9 +386,9 @@ describe('POST /api/chat, answers', () => {
       vi.mocked(languageModel).mockReturnValue(model);
       const res = await POST(ask(await sessionHeaders('siti', 'password1'), { message: 'How am I doing?' }));
       expect(res.status).toBe(502);
-      await vi.waitFor(() => expect(usageRows()).toHaveLength(1));
-      expect(usageRows()).toEqual([expect.objectContaining({ userId: member.id, model: chatModel, ...estimateFor(model) })]);
-      expect(messagesOf(member.id)).toHaveLength(0);
+      await vi.waitFor(async () => expect(await usageRows()).toHaveLength(1));
+      expect(await usageRows()).toEqual([expect.objectContaining({ userId: member.id, model: chatModel, ...estimateFor(model) })]);
+      expect(await messagesOf(member.id)).toHaveLength(0);
     } finally {
       shortened.mockRestore();
     }
@@ -403,9 +402,9 @@ describe('POST /api/chat, answers', () => {
       const res = await POST(ask(await sessionHeaders('siti', 'password1'), { message: 'How am I doing?' }));
       expect(res.status).toBe(200);
       await expect(res.text()).rejects.toThrow();
-      await vi.waitFor(() => expect(usageRows()).toHaveLength(1));
-      expect(messagesOf(member.id)).toHaveLength(0);
-      expect(usageRows()).toEqual([expect.objectContaining({ userId: member.id, ...estimateFor(model) })]);
+      await vi.waitFor(async () => expect(await usageRows()).toHaveLength(1));
+      expect(await messagesOf(member.id)).toHaveLength(0);
+      expect(await usageRows()).toEqual([expect.objectContaining({ userId: member.id, ...estimateFor(model) })]);
     } finally {
       shortened.mockRestore();
     }
@@ -418,14 +417,14 @@ describe('POST /api/chat, answers', () => {
     const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
     let answer = (await reader.read()).value;
 
-    const [held] = usageRows();
-    expect(usageRows()).toHaveLength(1);
+    const [held] = await usageRows();
+    expect(await usageRows()).toHaveLength(1);
     expect(held).toMatchObject({ userId: member.id, model: chatModel, ...estimateFor(model) });
     expect(held.costMicroUsd).toBe(costMicroUsd(chatModel, held.inputTokens, held.outputTokens));
 
     for (let part = await reader.read(); !part.done; part = await reader.read()) answer += part.value;
     expect(answer).toBe('You have RM 760.00 left.');
-    expect(usageRows()).toEqual([
+    expect(await usageRows()).toEqual([
       expect.objectContaining({
         id: held.id,
         createdAt: held.createdAt,
@@ -440,7 +439,7 @@ describe('POST /api/chat, answers', () => {
     const heldAtCall: (typeof aiUsage.$inferSelect)[][] = [];
     const model = new MockLanguageModelV4({
       doStream: async () => {
-        heldAtCall.push(usageRows());
+        heldAtCall.push(await usageRows());
         throw new Error('provider is down');
       },
     });
@@ -453,7 +452,7 @@ describe('POST /api/chat, answers', () => {
       quiet.mockRestore();
     }
     expect(heldAtCall).toEqual([[expect.objectContaining({ userId: member.id, ...estimateFor(model) })]]);
-    expect(usageRows()).toHaveLength(0);
+    expect(await usageRows()).toHaveLength(0);
   });
 
   it('answers only one of several questions sent at once when the budget fits only one', async () => {
@@ -475,8 +474,8 @@ describe('POST /api/chat, answers', () => {
     for (const res of answers.filter((r) => r.status === 429)) expect(await res.json()).toEqual({ error: 'budget_used' });
     expect(await answers.find((r) => r.status === 200)!.text()).toBe('One two three.');
     expect(model.doStreamCalls).toHaveLength(1);
-    expect(usageRows()).toHaveLength(1);
-    expect(db.select().from(chatMessages).all()).toHaveLength(2);
+    expect(await usageRows()).toHaveLength(1);
+    expect(await db.select().from(chatMessages)).toHaveLength(2);
   });
 
   it('stops the assistant once abandoned answers have used up the budget', async () => {
@@ -492,12 +491,12 @@ describe('POST /api/chat, answers', () => {
       const reader = res.body!.getReader();
       await reader.read();
       await reader.cancel();
-      await vi.waitFor(() => expect(usageRows()).toHaveLength(i));
+      await vi.waitFor(async () => expect(await usageRows()).toHaveLength(i));
     }
     expect((await getAiBudgetStatus()).available).toBe(false);
     const refused = await POST(ask(session, { message: 'And now?' }));
     expect(refused.status).toBe(429);
-    expect(messagesOf(member.id)).toHaveLength(0);
+    expect(await messagesOf(member.id)).toHaveLength(0);
   });
 });
 
@@ -519,5 +518,18 @@ describe('listChat and clearChat', () => {
     await clearChat(member);
     expect(await listChat(member)).toEqual([]);
     expect(await listChat(guest)).toHaveLength(2);
+  });
+});
+
+describe('message order', () => {
+  it('keeps insert order for a question and answer saved in the same millisecond, even after a row moves on disk', async () => {
+    const at = Date.now();
+    await db.insert(chatMessages).values({ userId: member.id, role: 'user', content: 'question', createdAt: at });
+    await db.insert(chatMessages).values({ userId: member.id, role: 'assistant', content: 'answer', createdAt: at });
+    // Moving the question away and back writes new copies of its row and index entries after the
+    // answer's, so without seq both a table scan and the index would return the answer first.
+    await db.update(chatMessages).set({ userId: 'elsewhere' }).where(eq(chatMessages.role, 'user'));
+    await db.update(chatMessages).set({ userId: member.id }).where(eq(chatMessages.role, 'user'));
+    expect((await listChat(member)).map((m) => m.content)).toEqual(['question', 'answer']);
   });
 });

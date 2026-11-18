@@ -199,7 +199,7 @@ describe('extractReceipt', () => {
     const user = call.prompt.find((m) => m.role === 'user');
     const parts = Array.isArray(user?.content) ? user.content : [];
     expect(parts.some((p) => p.type === 'file' && p.mediaType === 'image/jpeg')).toBe(true);
-    expect(db.select().from(aiUsage).all()).toHaveLength(0); // receipts never count against the AI budget
+    expect(await db.select().from(aiUsage)).toHaveLength(0); // receipts never count against the AI budget
   });
 
   it("writes the draft's warnings in the language it is asked for", async () => {
@@ -231,7 +231,7 @@ describe('extractReceipt', () => {
     );
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(await extractReceipt(img, [])).toEqual({ ok: false, reason: 'provider_error' });
-    expect(db.select().from(aiUsage).all()).toHaveLength(0);
+    expect(await db.select().from(aiUsage)).toHaveLength(0);
     quiet.mockRestore();
   });
 

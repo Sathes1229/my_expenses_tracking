@@ -102,7 +102,7 @@ describe('recordChatUsage', () => {
   it('stores the tokens, the model, the Malaysian day and the price from the model list', async () => {
     vi.setSystemTime(new Date('2026-11-13T16:30:00Z')); // already the 14th in Malaysia
     await recordChatUsage(member.id, 'claude-haiku-5-5', 1200, 300);
-    expect(db.select().from(aiUsage).all()).toEqual([
+    expect(await db.select().from(aiUsage)).toEqual([
       expect.objectContaining({
         userId: member.id,
         day: '2026-11-14',
@@ -123,15 +123,15 @@ describe('reserveChatUsage', () => {
     expect(await getAiBudgetStatus()).toMatchObject({ usedMicroUsd: 1_020_000, available: false });
 
     expect(await reserveChatUsage(owner.id, 'fixture', 1, 1)).toBeNull();
-    expect(db.select().from(aiUsage).all()).toHaveLength(2);
+    expect(await db.select().from(aiUsage)).toHaveLength(2);
   });
 
   it('settles to the reported tokens, keeping the day and time it was held', async () => {
     const held = (await reserveChatUsage(member.id, 'fixture', 100_000, 800))!;
-    const before = db.select().from(aiUsage).get()!;
+    const before = (await db.select().from(aiUsage))[0]!;
     later(60_000);
     await settleChatUsage(held, 'fixture', 1200, 80);
-    expect(db.select().from(aiUsage).all()).toEqual([
+    expect(await db.select().from(aiUsage)).toEqual([
       { ...before, inputTokens: 1200, outputTokens: 80, costMicroUsd: costMicroUsd('fixture', 1200, 80) },
     ]);
   });
@@ -141,7 +141,7 @@ describe('reserveChatUsage', () => {
     expect((await getAiBudgetStatus()).available).toBe(false);
     await releaseChatUsage(held);
     expect(await getAiBudgetStatus()).toMatchObject({ usedMicroUsd: 0, available: true });
-    expect(db.select().from(aiUsage).all()).toHaveLength(0);
+    expect(await db.select().from(aiUsage)).toHaveLength(0);
   });
 });
 

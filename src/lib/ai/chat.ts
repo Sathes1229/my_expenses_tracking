@@ -1,5 +1,5 @@
 import { streamText, type LanguageModelUsage, type ModelMessage } from 'ai';
-import { asc, desc, eq, sql } from 'drizzle-orm';
+import { asc, desc, eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { chatMessages } from '@/db/schema';
 import type { Viewer } from '@/lib/auth/viewer';
@@ -20,25 +20,24 @@ export type ChatMessage = { id: string; role: 'user' | 'assistant'; content: str
 export type ChatRefusal = 'not_configured' | 'budget_used' | 'provider_error';
 export type ChatAnswer = { ok: true; body: ReadableStream<Uint8Array> } | { ok: false; reason: ChatRefusal };
 
-// Each answer is saved together with its question, so rowid breaks a tie in createdAt.
-const oldestFirst = [asc(chatMessages.createdAt), asc(sql`rowid`)];
-const newestFirst = [desc(chatMessages.createdAt), desc(sql`rowid`)];
+// Each answer is saved together with its question, so seq (insert order) breaks a tie in createdAt.
+const oldestFirst = [asc(chatMessages.createdAt), asc(chatMessages.seq)];
+const newestFirst = [desc(chatMessages.createdAt), desc(chatMessages.seq)];
 
 const own = (viewer: Viewer) => eq(chatMessages.userId, viewer.id);
 
 /** This person's conversation, oldest first. Nobody else's messages are ever returned. */
 export async function listChat(viewer: Viewer): Promise<ChatMessage[]> {
-  return db
+  const rows = await db
     .select({ id: chatMessages.id, role: chatMessages.role, content: chatMessages.content, createdAt: chatMessages.createdAt })
     .from(chatMessages)
     .where(own(viewer))
-    .orderBy(...oldestFirst)
-    .all()
-    .map((m) => ({ ...m, createdAt: new Date(m.createdAt) }));
+    .orderBy(...oldestFirst);
+  return rows.map((m) => ({ ...m, createdAt: new Date(m.createdAt) }));
 }
 
 export async function clearChat(viewer: Viewer): Promise<void> {
-  db.delete(chatMessages).where(own(viewer)).run();
+  await db.delete(chatMessages).where(own(viewer));
 }
 
 /** The question as sent: trimmed, 1 to 2000 characters. Null for anything else. */
@@ -66,15 +65,14 @@ function systemPrompt(context: string): string {
 }
 
 /** The last HISTORY_MESSAGES messages, oldest first, starting with a question as providers expect. */
-function recentHistory(viewer: Viewer): { role: 'user' | 'assistant'; content: string }[] {
-  const rows = db
+async function recentHistory(viewer: Viewer): Promise<{ role: 'user' | 'assistant'; content: string }[]> {
+  const newest = await db
     .select({ role: chatMessages.role, content: chatMessages.content })
     .from(chatMessages)
     .where(own(viewer))
     .orderBy(...newestFirst)
-    .limit(HISTORY_MESSAGES)
-    .all()
-    .reverse();
+    .limit(HISTORY_MESSAGES);
+  const rows = newest.reverse();
   const start = rows.findIndex((m) => m.role === 'user');
   return start < 0 ? [] : rows.slice(start);
 }
@@ -96,7 +94,7 @@ export async function answerChat(viewer: Viewer, question: string, signal?: Abor
 
   const askedAt = Date.now();
   const instructions = systemPrompt(await buildAssistantContext(viewer));
-  const messages: ModelMessage[] = [...recentHistory(viewer), { role: 'user', content: question }];
+  const messages: ModelMessage[] = [...(await recentHistory(viewer)), { role: 'user', content: question }];
   // Held while the answer runs, and kept for an unfinished answer the provider reported nothing for:
   // about three characters per input token, and the longest answer allowed, so stopping early never
   // costs the budget less.
@@ -178,10 +176,11 @@ export async function answerChat(viewer: Viewer, question: string, signal?: Abor
           // Billed even when the answer came back empty, so the budget still counts it.
           await record(tokens(part.totalUsage));
           if (!answer.trim()) return fail();
-          db.transaction((tx) => {
-            tx.insert(chatMessages).values({ userId: viewer.id, role: 'user', content: question, createdAt: askedAt }).run();
-            tx.insert(chatMessages).values({ userId: viewer.id, role: 'assistant', content: answer, createdAt: Date.now() }).run();
-          });
+          // One statement saves both, question first, so seq keeps them in order.
+          await db.insert(chatMessages).values([
+            { userId: viewer.id, role: 'user', content: question, createdAt: askedAt },
+            { userId: viewer.id, role: 'assistant', content: answer, createdAt: Date.now() },
+          ]);
           if (!left) out.close();
           return;
         } else if (part.type === 'error' || part.type === 'abort') {
