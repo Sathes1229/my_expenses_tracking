@@ -118,7 +118,8 @@ export async function signIn(username: string, password: string, ip: string): Pr
 
   try {
     await getAuth().api.signInUsername({
-      body: { username: normalizeUsername(username), password },
+      // rememberMe false: the cookie has no expiry date, so closing the browser signs the person out.
+      body: { username: normalizeUsername(username), password, rememberMe: false },
       // Recorded on the session row as its IP address.
       headers: new Headers({ 'x-forwarded-for': ip }),
     });

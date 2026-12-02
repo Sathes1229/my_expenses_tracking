@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { account, session, user, verification } from '@/db/schema';
 import { authEnv } from '@/lib/env';
+import { sessionIdleMs } from './session-timeout';
 
 function createAuth() {
   const { secret, appUrl } = authEnv();
@@ -35,6 +36,10 @@ function createAuth() {
       // Off (the default), stated here because getViewer depends on it: a cached session payload
       // would let a role change or removal wait until the cache expired.
       cookieCache: { enabled: false },
+      // Sessions end after SESSION_IDLE_MINUTES unused. stateFromHeaders moves the end on each use;
+      // Better Auth's own refresh stays off, as it would turn the browser-only cookie into a dated one.
+      expiresIn: sessionIdleMs() / 1000,
+      disableSessionRefresh: true,
     },
     databaseHooks: {
       session: {
@@ -46,6 +51,8 @@ function createAuth() {
               .from(user)
               .where(eq(user.id, newSession.userId));
             if (!row || row.removedAt) return false;
+            // A browser-only sign-in would otherwise get a day; every session starts with the idle limit.
+            return { data: { ...newSession, expiresAt: new Date(Date.now() + sessionIdleMs()) } };
           },
         },
       },

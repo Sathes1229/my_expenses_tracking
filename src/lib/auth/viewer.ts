@@ -3,10 +3,11 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { cache } from 'react';
 import { db } from '@/db/client';
-import { user } from '@/db/schema';
+import { session, user } from '@/db/schema';
 import { isLocale, type Locale } from '@/i18n/locale';
 import { ForbiddenError } from '@/lib/errors';
 import { getAuth } from './auth';
+import { slidExpiry } from './session-timeout';
 
 export type Role = 'owner' | 'member' | 'guest';
 export type Viewer = { id: string; role: Role; displayName: string };
@@ -41,6 +42,9 @@ export async function stateFromHeaders(requestHeaders: Headers): Promise<Session
     .from(user)
     .where(eq(user.id, found.user.id));
   if (!row || row.removedAt) return null;
+  // Any signed-in request is activity: the session now ends SESSION_IDLE_MINUTES from here.
+  const newEnd = slidExpiry(new Date(found.session.expiresAt));
+  if (newEnd) await db.update(session).set({ expiresAt: newEnd }).where(eq(session.id, found.session.id));
   return {
     viewer: { id: row.id, role: row.role, displayName: row.name },
     mustChangePassword: row.mustChangePassword,

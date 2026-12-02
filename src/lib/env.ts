@@ -22,6 +22,8 @@ const schema = z.object({
   TRUST_PROXY: z
     .preprocess((v) => (v === '' ? undefined : v), z.enum(['0', '1']).default('0'))
     .transform((v) => v === '1'),
+  // Minutes a signed-in session may sit unused before it ends. Lower it only to try the timeout out.
+  SESSION_IDLE_MINUTES: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().min(1).default(10)),
 });
 
 export type Env = z.infer<typeof schema>;
