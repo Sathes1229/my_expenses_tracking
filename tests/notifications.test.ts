@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { notificationReads, notifications } from '@/db/schema';
@@ -30,12 +30,19 @@ const tx = (totalSen: number, budgetId: string | null = groceries, day = '2026-1
 });
 
 beforeEach(async () => {
+  // A budget's allocation starts in the current month, so the tests live in the month they spend in.
+  // Only Date is faked, so the database and password hashing keep working.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-15T12:00:00+08:00') });
   await resetDb();
   owner = await person('owner', 'Owner', 'owner');
   member = await person('siti', 'Siti', 'member');
   guest = await person('ali', 'Ali', 'guest');
   // RM 100 allocation, 80% threshold, in the month the tests spend in.
   groceries = (await createBudget(owner, { name: 'Groceries', allocationSen: 10000, thresholdPct: 80 })).id;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('budget alerts', () => {
