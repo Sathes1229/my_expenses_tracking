@@ -5,13 +5,15 @@ import { session } from '@/db/schema';
 import { POST } from '@/app/api/session/route';
 import { createAccount, signIn } from '@/lib/auth/accounts';
 import { getAuth } from '@/lib/auth/auth';
-import { sessionIdleMs } from '@/lib/auth/session-timeout';
+import { refreshEveryMs } from '@/lib/auth/idle';
+import { sessionIdleMs, slidExpiry } from '@/lib/auth/session-timeout';
 import { stateFromHeaders } from '@/lib/auth/viewer';
 import { loadEnv } from '@/lib/env';
 import { resetDb } from '../helpers/db';
 import { sessionHeaders } from '../helpers/session';
 
 const MIN = 60_000;
+const envFrom = (vars: Record<string, string>) => loadEnv(vars as NodeJS.ProcessEnv);
 let userId: string;
 
 beforeEach(async () => {
@@ -28,13 +30,32 @@ const endsIn = (ms: number) =>
 
 describe('the idle limit', () => {
   it('is 10 minutes unless SESSION_IDLE_MINUTES says otherwise', () => {
-    expect(sessionIdleMs(loadEnv({}))).toBe(10 * MIN);
-    expect(sessionIdleMs(loadEnv({ SESSION_IDLE_MINUTES: '2' }))).toBe(2 * MIN);
+    expect(sessionIdleMs(envFrom({}))).toBe(10 * MIN);
+    expect(sessionIdleMs(envFrom({ SESSION_IDLE_MINUTES: '2' }))).toBe(2 * MIN);
   });
 
   it('refuses a setting that is not a whole number of minutes', () => {
-    expect(() => loadEnv({ SESSION_IDLE_MINUTES: '0' })).toThrow(/SESSION_IDLE_MINUTES/);
-    expect(() => loadEnv({ SESSION_IDLE_MINUTES: 'ten' })).toThrow(/SESSION_IDLE_MINUTES/);
+    expect(() => envFrom({ SESSION_IDLE_MINUTES: '0' })).toThrow(/SESSION_IDLE_MINUTES/);
+    expect(() => envFrom({ SESSION_IDLE_MINUTES: 'ten' })).toThrow(/SESSION_IDLE_MINUTES/);
+  });
+});
+
+describe('how often an active session is moved on', () => {
+  it('is once a minute for the 10-minute limit, and a quarter of a shorter one', () => {
+    expect(refreshEveryMs(10 * MIN)).toBe(MIN);
+    expect(refreshEveryMs(MIN)).toBe(15_000);
+  });
+
+  it('leaves a 10-minute session alone for its first minute, then moves its end', () => {
+    const now = Date.now();
+    expect(slidExpiry(new Date(now + 9.5 * MIN), now, 10 * MIN)).toBeNull();
+    expect(slidExpiry(new Date(now + 8.9 * MIN), now, 10 * MIN)?.getTime()).toBe(now + 10 * MIN);
+  });
+
+  it('still moves a 1-minute session before it runs out', () => {
+    const now = Date.now();
+    expect(slidExpiry(new Date(now + 50_000), now, MIN)).toBeNull();
+    expect(slidExpiry(new Date(now + 40_000), now, MIN)?.getTime()).toBe(now + MIN);
   });
 });
 

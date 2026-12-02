@@ -290,6 +290,7 @@ export const ms: Messages = {
     login: {
       pageTitle: 'Log masuk | My Expenses',
       forgotPassword: 'Terlupa kata laluan? Minta pemilik menetapkannya semula.',
+      idleSignedOut: 'Anda telah dilog keluar selepas {minutes} minit tanpa aktiviti. Log masuk semula untuk meneruskan.',
     },
     setup: {
       pageTitle: 'Cipta akaun pemilik | My Expenses',

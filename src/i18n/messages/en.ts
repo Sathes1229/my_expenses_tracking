@@ -296,6 +296,7 @@ export const en = {
     login: {
       pageTitle: 'Sign in | My Expenses',
       forgotPassword: 'Forgot your password? Ask the owner to reset it.',
+      idleSignedOut: 'You were signed out after {minutes} minutes without activity. Sign in again to carry on.',
     },
     setup: {
       pageTitle: 'Create the owner account | My Expenses',

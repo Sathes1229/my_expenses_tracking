@@ -2,11 +2,13 @@ import type { Viewport } from 'next';
 import Link from 'next/link';
 import { Suspense, type ReactNode } from 'react';
 import { cx } from '@/components/cx';
+import { IdleSignOut } from '@/components/idle-sign-out';
 import { NotificationBell } from '@/components/notification-bell';
 import { SubmitButton } from '@/components/submit-button';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { fmt } from '@/i18n/format';
 import { getLocale, getMessages } from '@/i18n/server';
+import { sessionIdleMs } from '@/lib/auth/session-timeout';
 import { requireViewer } from '@/lib/auth/viewer';
 import { unreadCount } from '@/lib/notifications';
 import { signOut } from '../sign-out';
@@ -86,6 +88,7 @@ async function SignedInShell({ children }: { children: ReactNode }) {
       </header>
       <MainNav items={items} label={nav.label} variant="bottom" twoRows={twoRows} />
       <main className={cx(mainClass, twoRows && mainTwoRowsClass)}>{children}</main>
+      <IdleSignOut idleMs={sessionIdleMs()} />
     </>
   );
 }

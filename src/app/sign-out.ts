@@ -9,3 +9,13 @@ export async function signOut(): Promise<void> {
   await getAuth().api.signOut({ headers: await headers() });
   redirect('/login');
 }
+
+/** Called by the page after the idle limit; the login page then says why. */
+export async function signOutAfterIdle(): Promise<void> {
+  try {
+    await getAuth().api.signOut({ headers: await headers() });
+  } catch {
+    // The server may have ended the session already; the person still goes to the login page.
+  }
+  redirect('/login?reason=idle');
+}
